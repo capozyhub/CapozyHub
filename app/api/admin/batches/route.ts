@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@/lib/supabase'
 import { createRouteClient } from '@/lib/supabase-server'
+import { orIlikeContains, parseSearchTerm } from '@/lib/postgrest-search'
 
 export async function GET(request: NextRequest) {
     try {
@@ -28,9 +29,9 @@ export async function GET(request: NextRequest) {
         const network = searchParams.get('network')
         const startDate = searchParams.get('startDate') // ISO string
         const endDate = searchParams.get('endDate') // ISO string
-        // Interpolated into a PostgREST .or() filter: strip the characters that filter syntax
-        // uses (, ( ) . * % : etc.) so a search can't add or break conditions.
-        const search = (searchParams.get('search') || '').replace(/[^A-Za-z0-9_\-+@ ]/g, '').trim().slice(0, 60) || null
+        const parsed = parseSearchTerm(searchParams.get('search'))
+        if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+        const search = parsed.term
 
         // Service role client to bypass RLS
         const supabase = createServerClient()
@@ -41,7 +42,7 @@ export async function GET(request: NextRequest) {
             const { data: matchingOrders } = await supabase
                 .from('orders')
                 .select('download_batch_id')
-                .or(`phone_number.ilike.%${search}%,reference_code.ilike.%${search}%`)
+                .or(orIlikeContains(['phone_number', 'reference_code'], search))
                 .not('download_batch_id', 'is', null)
                 .limit(100)
 

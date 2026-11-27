@@ -1,5 +1,6 @@
 import { waitUntil } from '@vercel/functions'
 import { createServerClient } from './supabase'
+import { AMOUNT_UNVERIFIED_ERROR, hasProviderAmount } from './payment-amount'
 import { creditShopProfit, creditShopOrderProfits } from './shop-service'
 import { getAdminOOSNetworks, mergeOOS, isNetworkOOS } from '@/lib/network-stock'
 import { resolveOwnerCost } from '@/lib/pricing/cost-basis'
@@ -68,6 +69,11 @@ export async function processShopOrder(
     paidAmountPesewas: number,
     slug?: string
 ): Promise<{ success: boolean; error?: string; orderId?: string; isDuplicate?: boolean }> {
+    if (!hasProviderAmount(paidAmountPesewas)) {
+        console.error(`[Shop Order Processor] Amount missing for ${reference}; leaving it for the next webhook or reconciliation run`)
+        return { success: false, error: AMOUNT_UNVERIFIED_ERROR }
+    }
+
     const supabase = createServerClient()
     const db = supabase as any
 

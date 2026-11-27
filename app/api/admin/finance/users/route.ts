@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createRouteClient } from '@/lib/supabase-server'
 import { createServerClient } from '@/lib/supabase'
 import { cookies } from 'next/headers'
+import { orIlikeContains, parseSearchTerm } from '@/lib/postgrest-search'
 
 export async function GET(request: NextRequest) {
     try {
@@ -27,9 +28,9 @@ export async function GET(request: NextRequest) {
         const { searchParams } = new URL(request.url)
         const limit = parseInt(searchParams.get('limit') || '20')
         const offset = parseInt(searchParams.get('offset') || '0')
-        // Interpolated into a PostgREST .or() filter: keep only characters a name, email or phone
-        // needs, so a search can't add or break filter conditions.
-        const search = (searchParams.get('search') || '').replace(/[^A-Za-z0-9_\-+@. ]/g, '').trim().slice(0, 60) || null
+        const parsed = parseSearchTerm(searchParams.get('search'))
+        if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+        const search = parsed.term
         const sort = searchParams.get('sort') || 'balance' // Default sort by balance
         const order = searchParams.get('order') || 'desc'
         const ascending = order === 'asc'
@@ -56,7 +57,7 @@ export async function GET(request: NextRequest) {
 
         if (search) {
             // Searching on joined table is possible with !inner
-            query = query.or(`email.ilike.%${search}%,first_name.ilike.%${search}%,last_name.ilike.%${search}%,phone_number.ilike.%${search}%`, { foreignTable: 'users' })
+            query = query.or(orIlikeContains(['email', 'first_name', 'last_name', 'phone_number'], search), { foreignTable: 'users' })
         }
 
         const role = searchParams.get('role')

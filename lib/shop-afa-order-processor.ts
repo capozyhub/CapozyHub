@@ -15,6 +15,7 @@
 // session_id -> ussd_pending_orders.order_payload lookup.
 import { waitUntil } from '@vercel/functions'
 import { createServerClient } from './supabase'
+import { AMOUNT_UNVERIFIED_ERROR, hasProviderAmount } from './payment-amount'
 import { resolveSubAgentContext } from '@/lib/sub-agent-account'
 import { resolveSubAgentAfaCost } from '@/lib/sub-agent-afa-pricing'
 import { recordPendingSubAgentEarning } from '@/lib/sub-agent-earnings'
@@ -150,6 +151,11 @@ export async function processShopAfaOrder(
     // which does need the slug. Prefixed to mark it intentionally unused.
     _slug?: string
 ): Promise<{ success: boolean; error?: string; orderId?: string; isDuplicate?: boolean }> {
+    if (!hasProviderAmount(paidAmountPesewas)) {
+        console.error(`[Shop AFA Processor] Amount missing for ${reference}; leaving it for the next webhook or reconciliation run`)
+        return { success: false, error: AMOUNT_UNVERIFIED_ERROR }
+    }
+
     const supabase = createServerClient()
     const db = supabase as any
 

@@ -5,6 +5,14 @@ import { sendShopWithdrawalProcessedSMS } from '@/lib/sms-service'
 import { sendShopWithdrawalProcessedEmail } from '@/lib/email-service'
 import { waitUntil } from '@vercel/functions'
 import crypto from 'crypto'
+import { AMOUNT_UNVERIFIED_ERROR } from '@/lib/payment-amount'
+
+// A charge.success that arrives without a usable amount cannot be verified. Answer 503 so Paystack
+// redelivers the event instead of treating it as handled; the reconciliation cron is the backstop.
+function amountUnverifiedResponse(reference: string) {
+    console.error(`[PaystackWebhook] charge.success for ${reference} had no usable amount; asking Paystack to redeliver`)
+    return NextResponse.json({ error: 'Payment amount could not be verified' }, { status: 503 })
+}
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY!
 
@@ -203,7 +211,8 @@ export async function POST(request: NextRequest) {
             if (reference && reference.startsWith('RC-')) {
                 const { processRCShopOrder } = await import('@/lib/results-checker-service')
                 console.log(`[PaystackWebhook] Routing RC order: ${reference}`)
-                await processRCShopOrder(reference, metadata || {}, paidAmountKobo)
+                const rcResult = await processRCShopOrder(reference, metadata || {}, paidAmountKobo)
+                if (rcResult?.error === AMOUNT_UNVERIFIED_ERROR) return amountUnverifiedResponse(reference)
                 return NextResponse.json({ received: true })
             }
 
@@ -216,7 +225,8 @@ export async function POST(request: NextRequest) {
             if (reference && reference.startsWith('SHOPAFA-')) {
                 const { processShopAfaOrder } = await import('@/lib/shop-afa-order-processor')
                 console.log(`[PaystackWebhook] Routing shop AFA order: ${reference}`)
-                await processShopAfaOrder(reference, metadata, paidAmountKobo, metadata?.shop_slug)
+                const afaResult = await processShopAfaOrder(reference, metadata, paidAmountKobo, metadata?.shop_slug)
+                if (afaResult?.error === AMOUNT_UNVERIFIED_ERROR) return amountUnverifiedResponse(reference)
                 return NextResponse.json({ received: true })
             }
 
@@ -226,7 +236,8 @@ export async function POST(request: NextRequest) {
             if (reference && reference.startsWith('SHOP-')) {
                 const { processShopOrder } = await import('@/lib/shop-order-processor')
                 console.log(`[PaystackWebhook] Routing shop order: ${reference}`)
-                await processShopOrder(reference, metadata, paidAmountKobo, metadata?.slug)
+                const shopResult = await processShopOrder(reference, metadata, paidAmountKobo, metadata?.slug)
+                if (shopResult?.error === AMOUNT_UNVERIFIED_ERROR) return amountUnverifiedResponse(reference)
                 return NextResponse.json({ received: true })
             }
 
@@ -254,8 +265,9 @@ export async function POST(request: NextRequest) {
                 console.error(`[PaystackWebhook] AMOUNT MISMATCH: Expected ${expectedAmountKobo}, got ${paidAmountKobo}`)
 
                 // Mark payment as failed with mismatch metadata
+                let markedFailed = false
                 try {
-                    await (supabase
+                    const { data: failedRows, error: failError } = await (supabase
                         .from('wallet_payments') as any)
                         .update({
                             status: 'failed',
@@ -270,8 +282,18 @@ export async function POST(request: NextRequest) {
                         // Only a still-pending payment may be failed: a concurrent delivery
                         // that already completed it must not be flipped back.
                         .eq('status', 'pending')
+                        .select('id')
+                    if (failError) throw failError
+                    markedFailed = Array.isArray(failedRows) && failedRows.length > 0
                 } catch (updateError) {
                     console.error('[PaystackWebhook] Failed to mark payment as failed:', updateError)
+                }
+
+                // Tell the member only if THIS delivery failed the payment. If it matched no row,
+                // a concurrent delivery already settled it, and a "payment issue" notice would be wrong.
+                if (!markedFailed) {
+                    console.log(`[PaystackWebhook] Mismatch on ${reference} but the payment was no longer pending; no failure notice sent`)
+                    return NextResponse.json({ received: true })
                 }
 
                 // Create user notification

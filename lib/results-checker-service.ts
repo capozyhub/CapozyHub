@@ -7,6 +7,7 @@
 
 import { createServerClient } from './supabase'
 import { generateReferenceCode } from './utils'
+import { AMOUNT_UNVERIFIED_ERROR, hasProviderAmount } from './payment-amount'
 import { waitUntil } from '@vercel/functions'
 import { resolveSubAgentRcCost } from '@/lib/sub-agent-rc-pricing'
 import { hasSubAgentPricingConfigured } from '@/lib/sub-agent-pricing'
@@ -621,6 +622,11 @@ export async function processRCShopOrder(
     },
     paidAmountKobo: number
 ): Promise<{ success: boolean; error?: string; orderId?: string; isDuplicate?: boolean }> {
+    if (!hasProviderAmount(paidAmountKobo)) {
+        console.error(`[RC Webhook] Amount missing for ${reference}; leaving it for the next webhook or reconciliation run`)
+        return { success: false, error: AMOUNT_UNVERIFIED_ERROR }
+    }
+
     const supabase = createServerClient()
     const db = supabase as any
 

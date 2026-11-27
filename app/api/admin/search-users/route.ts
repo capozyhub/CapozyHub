@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createRouteClient } from '@/lib/supabase-server'
 import { createServerClient } from '@/lib/supabase'
+import { orIlikeContains, parseSearchTerm } from '@/lib/postgrest-search'
 
 export async function GET(request: NextRequest) {
     try {
@@ -16,12 +17,9 @@ export async function GET(request: NextRequest) {
         if (userData?.role !== 'admin') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
         const { searchParams } = new URL(request.url)
-        // Interpolated into a PostgREST .or() filter: keep only name/email characters.
-        const q = (searchParams.get('q') || '').replace(/[^A-Za-z0-9_\-+@. ]/g, '').trim().slice(0, 60)
-
-        if (q && (q.length > 50 || !/^[\w\s@.+\-]+$/.test(q))) {
-            return NextResponse.json({ error: 'Invalid search term' }, { status: 400 })
-        }
+        const parsed = parseSearchTerm(searchParams.get('q'))
+        if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+        const q = parsed.term
 
         const supabase = createServerClient()
         let query = (supabase as any)
@@ -32,7 +30,7 @@ export async function GET(request: NextRequest) {
             .limit(15)
 
         if (q) {
-            query = query.or(`email.ilike.%${q}%,first_name.ilike.%${q}%,last_name.ilike.%${q}%`)
+            query = query.or(orIlikeContains(['email', 'first_name', 'last_name'], q))
         }
 
         const { data, error } = await query

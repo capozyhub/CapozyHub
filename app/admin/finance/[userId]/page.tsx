@@ -89,7 +89,7 @@ export default function UserTransactionHistoryPage({ params }: { params: Promise
         switch (source) {
             case 'purchase': return 'Order'
             case 'payment': return 'Wallet top-up'
-            case 'admin': return 'Admin credit'
+            case 'admin': return 'Admin adjustment'
             case 'refund': return 'Refund'
             default: return source
         }
@@ -161,7 +161,7 @@ export default function UserTransactionHistoryPage({ params }: { params: Promise
                                     <SelectItem value="all">All categories</SelectItem>
                                     <SelectItem value="purchase">Orders</SelectItem>
                                     <SelectItem value="payment">Wallet top-ups</SelectItem>
-                                    <SelectItem value="admin">Admin credits</SelectItem>
+                                    <SelectItem value="admin">Admin adjustments</SelectItem>
                                     <SelectItem value="refund">Refunds</SelectItem>
                                 </SelectContent>
                             </Select>
