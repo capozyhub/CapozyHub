@@ -10,7 +10,7 @@ import { TEXT, networkLabel, shopLabel, sizeLabel } from '../lib/ussd/labels'
 import { DATA_NETWORKS } from '../lib/network-stock'
 
 /** Words Uzo does not permit on screen. */
-const FORBIDDEN = /MTN|Telecel|Voda|Airtel|Tigo|iShare|BigTime|\bAT-|data|bundle|\d\s*[GM]B\b|\bGB\b|GHS|GH₵/i
+const FORBIDDEN = /MTN|Telecel|Voda|Airtel|Tigo|iShare|BigTime|\bAT-|data|bundle|\d\s*[GM]B\b|\bGB\b|GH₵/i
 
 const ME = '0241234567' // an MTN prefix
 const bundles = Array.from({ length: 7 }, (_, i) => ({ id: `p${i + 1}`, size: `${i + 1}GB`, price: (i + 1) * 5 }))
@@ -141,7 +141,7 @@ async function main() {
     assert.deepEqual(['1GB', '20gb', '86mb+83.24 minutes '].map(sizeLabel), ['1Gg', '20Gg', '86Mg+83.24 mins'])
     assert.equal(shopLabel('MTN Data Bundles by Ama'), 'Yello by Ama')
     assert.equal(shopLabel('DATA'), TEXT.welcome)
-    for (const name of ['AirtelTigo 5GB Deals', 'VodafoneDataHub', 'Telecel & AT-iShare BigTime GHS']) {
+    for (const name of ['AirtelTigo 5GB Deals', 'VodafoneDataHub', 'Telecel & AT-iShare BigTime GB']) {
         assert.doesNotMatch(shopLabel(name), FORBIDDEN, shopLabel(name))
     }
     for (const value of Object.values(TEXT)) {

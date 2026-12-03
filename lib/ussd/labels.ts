@@ -1,9 +1,9 @@
 /**
  * EVERY word a caller can see on the USSD screen lives in this file.
  *
- * The gateway (Uzo) does not permit real network names, the words "data" or "bundle", "GB",
- * or a plain price list, so no other file may put text on screen. Change wording here and
- * nowhere else. Internal names (database, website, suppliers) are untouched.
+ * The gateway (Uzo) does not permit real network names, the words "data" or "bundle", or
+ * "GB", so no other file may put text on screen. Change wording here and nowhere else.
+ * Internal names (database, website, suppliers) are untouched.
  */
 import { BRAND } from '@/lib/brand'
 
@@ -30,7 +30,7 @@ const NAME_REWRITES: Array<[RegExp, string]> = [
     [/(?:\bAT[\s-]*)?\bi[\s-]*share/gi, 'ATShare'],
     [/bundles?|data/gi, ''],
     [/(\d)\s*GB/gi, '$1Gg'],
-    [/\bGB\b|GHS|GH₵|\bcedis?\b/gi, ''],
+    [/\bGB\b/gi, ''],
 ]
 
 export const shopLabel = (name: string) => {
@@ -38,8 +38,8 @@ export const shopLabel = (name: string) => {
     return clean.replace(/\s{2,}/g, ' ').trim().slice(0, 30) || TEXT.welcome
 }
 
-/** An amount of money. */
-export const amountLabel = (amount: number) => amount.toFixed(2)
+/** An amount of money. "GHS" rather than the cedi sign, which many handsets cannot draw. */
+export const amountLabel = (amount: number) => `GHS ${amount.toFixed(2)}`
 
 export const TEXT = {
     welcome: `Welcome to ${BRAND.name}`,
