@@ -150,6 +150,10 @@ const rateLimiters = REDIS_CONFIGURED ? {
     // to avoid throttling honest concurrent sign-ins. Junk hits fail fast in
     // exchangeCodeForSession anyway, so this is a cost/DoS guard, not an auth control.
     oauthCallback: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(40, '10 m'), prefix: 'czh:oauthCallback' }),
+    // ── USSD gateway ───────────────────────────────────────────
+    // Every caller's key presses arrive from the gateway's own address, so this is a ceiling
+    // for the whole service, not a per-user limit.
+    ussd: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(600, '1 m'), prefix: 'czh:ussd' }),
     // ── Admin routes (broad) ───────────────────────────────────
     adminProcessWithdrawal: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(5, '1 m'), prefix: 'czh:adminProcessWithdrawal' }),
     admin: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(30, '1 m'), prefix: 'czh:admin' }),
@@ -900,6 +904,9 @@ export async function middleware(request: NextRequest) {
             identifier = authUser?.id ?? ip
         } else if (pathname === '/api/shop-domain/search') {
             limiter = rateLimiters.shopDomainSearch
+            identifier = ip
+        } else if (pathname.startsWith('/api/ussd/')) {
+            limiter = rateLimiters.ussd
             identifier = ip
         } else if (pathname.startsWith('/api')) {
             limiter = rateLimiters.general

@@ -16,4 +16,6 @@ export const BRAND = {
     /** Prefix on every order reference the platform generates (CZH-<time>-<random>). */
     referencePrefix: 'CZH',
     tagline: "Ghana's all-in-one platform for mobile data, airtime, results checkers and reseller tools.",
+    /** The shared short code callers dial for USSD. */
+    ussdCode: '*426*153#',
 } as const

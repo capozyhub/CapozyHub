@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { validateCronAuth } from '@/lib/cron-utils'
 import { runPendingPaymentCheck } from '@/lib/pending-payment-runner'
+import { createServerClient } from '@/lib/supabase'
+import { reconcileUssdPayments } from '@/lib/ussd/reconcile'
 
 export async function GET(request: NextRequest) {
   const authError = validateCronAuth(request)
@@ -13,10 +15,15 @@ export async function GET(request: NextRequest) {
       concurrency: 5,
       // ageOutHours resolved from admin_settings (default 24)
     })
+    // Direct USSD purchases have no wallet_payments row, so they are swept separately.
+    const ussd = await reconcileUssdPayments(createServerClient()).catch((e) => {
+      console.error('[cron/verify-pending-payments] USSD sweep failed:', e)
+      return null
+    })
     // Surface systemic failures as non-200 so the external scheduler (cronjob.org) flags them
     // instead of seeing a perpetual green run with verified:0.
     return NextResponse.json(
-      { success: !result.hadSystemicError, ...result },
+      { success: !result.hadSystemicError, ...result, ussd },
       { status: result.hadSystemicError ? 500 : 200 },
     )
   } catch (error) {

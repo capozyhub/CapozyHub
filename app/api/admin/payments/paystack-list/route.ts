@@ -39,6 +39,12 @@ async function lookupDbState(db: any, reference: string, source: string): Promis
     if (data.status === 'completed') return 'processed'
     return 'pending'
   }
+  if (reference.startsWith('USSD-')) {
+    const { data } = await db.from('ussd_pending_orders').select('status').eq('payment_reference', reference).maybeSingle()
+    if (!data) return 'missing'
+    if (data.status === 'failed') return 'failed'
+    return data.status === 'fulfilled' ? 'processed' : 'pending'
+  }
   const { data } = await db.from('wallet_payments').select('status').eq('reference', reference).maybeSingle()
   if (!data) return 'missing'
   if (data.status === 'failed') return 'failed'

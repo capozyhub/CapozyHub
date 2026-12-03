@@ -1,0 +1,367 @@
+/**
+ * What the menus need from the database and Paystack. Service role: every read of member data
+ * is scoped by the number Uzo says is dialling.
+ *
+ * SECURITY: signup phone numbers are unverified, so a matching number does NOT prove who is
+ * dialling. A MoMo sale is therefore never linked to an account and always costs the guest
+ * price (data_packages.ussd_price). Only wallet payment, behind the member's PIN, uses the
+ * account, its role and sub-agent pricing. A shop sale uses the storefront's own pricing.
+ */
+import { randomBytes } from 'crypto'
+import { waitUntil } from '@vercel/functions'
+import { limitDistributed } from '@/lib/distributed-rate-limit'
+import { getAdminOOSNetworks, mergeOOS, isNetworkOOS } from '@/lib/network-stock'
+import { resolveOwnerCost } from '@/lib/pricing/cost-basis'
+import { effectiveRoleFromExpiry } from '@/lib/effective-role'
+import { resolveSubAgentContext } from '@/lib/sub-agent-account'
+import { resolveSubAgentDataCost } from '@/lib/sub-agent-data-pricing'
+import { hasSubAgentPricingConfigured } from '@/lib/sub-agent-pricing'
+import { recordPendingSubAgentEarning } from '@/lib/sub-agent-earnings'
+import { isMashupCategory, shouldAutoFulfill } from '@/lib/mashup'
+import { findBlacklistedPhones } from '@/lib/data-orders/guards'
+import { phoneLookupVariants } from '@/lib/data-orders/phone'
+import { placeDataOrders } from '@/lib/data-orders/place'
+import { triggerFulfillment } from '@/lib/fulfillment-trigger'
+import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack } from '@/lib/shop-checkout'
+import { resolveMomoWallet } from '@/lib/momo-wallet'
+import { TEXT } from './labels'
+import { verifyPin } from './pin'
+import type { Purchase, ShopRef, UssdServices } from './engine'
+
+const money = (n: number) => Math.round(n * 100) / 100
+const newToken = () => randomBytes(8).toString('hex')
+
+interface Member {
+    id: string
+    role: string | null
+    status: string | null
+    agent_expires_at: string | null
+    dealer_expires_at: string | null
+    email: string | null
+    first_name: string | null
+}
+
+interface MemberPrice {
+    /** What the member pays before the USSD fee. */
+    base: number
+    role: string
+    recruiter: { recruiterId: string; amount: number } | null
+}
+
+export function createUssdServices(db: any, sessionId: string, operator: string | null): UssdServices {
+    let settingsCache: Record<string, unknown> | null = null
+    const memberCache = new Map<string, Member | null>()
+
+    async function allSettings() {
+        if (settingsCache) return settingsCache
+        const { data, error } = await db
+            .from('admin_settings')
+            .select('key, value')
+            .in('key', ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent'])
+        if (error) throw new Error(`USSD settings unavailable: ${error.message}`)
+        settingsCache = Object.fromEntries((data ?? []).map((r: any) => [r.key, r.value]))
+        return settingsCache!
+    }
+
+    /**
+     * The one account holding this number. Phone numbers are not unique at signup, so two
+     * matches mean we cannot know who is dialling: treat them as a guest.
+     */
+    async function member(msisdn: string): Promise<Member | null> {
+        if (memberCache.has(msisdn)) return memberCache.get(msisdn)!
+        const { data, error } = await db
+            .from('users')
+            .select('id, role, status, agent_expires_at, dealer_expires_at, email, first_name')
+            .in('phone_number', phoneLookupVariants(msisdn))
+            .limit(2)
+        if (error) throw new Error(`USSD member lookup failed: ${error.message}`)
+        const found = data?.length === 1 && data[0].status !== 'suspended' ? (data[0] as Member) : null
+        memberCache.set(msisdn, found)
+        return found
+    }
+
+    async function withFee(base: number) {
+        const raw = Number((await allSettings()).ussd_fee_percent ?? 0)
+        const percent = Number.isFinite(raw) && raw > 0 ? raw : 0
+        return money(base * (1 + percent / 100))
+    }
+
+    /** What a Mobile Money sale costs, fee included, or null when it cannot be sold. */
+    async function guestTotal(pkg: any): Promise<number | null> {
+        const base = Number(pkg.ussd_price ?? pkg.price)
+        return Number.isFinite(base) && base > 0 ? withFee(money(base)) : null
+    }
+
+    /** A member's own price, used only for wallet payment. */
+    async function memberPrice(user: Member, pkg: any): Promise<MemberPrice | null> {
+        const pricingRole = effectiveRoleFromExpiry(user.role as any, user.agent_expires_at, user.dealer_expires_at)
+        const role = ['admin', 'sub-admin', 'subagent'].includes(user.role ?? '') ? user.role! : pricingRole
+        let base: number
+        let recruiter: MemberPrice['recruiter'] = null
+
+        const sub = await resolveSubAgentContext(db, user.id)
+        if (sub.isSub) {
+            if (!sub.effectiveActive || !sub.recruiterId) return null
+            if (!isMashupCategory(pkg.category) && !(await hasSubAgentPricingConfigured(db, sub.recruiterId, user.id, 'data', pkg.id))) return null
+            const resolved = await resolveSubAgentDataCost(db, user.id, pkg.id, pkg, pkg.category)
+            if (!resolved.ok) return null
+            base = resolved.subCost
+            if (resolved.recruiterEarns > 0 && resolved.recruiterId) {
+                recruiter = { recruiterId: resolved.recruiterId, amount: resolved.recruiterEarns }
+            }
+        } else {
+            base = resolveOwnerCost(pkg, {
+                role: user.role,
+                agent_expires_at: user.agent_expires_at,
+                dealer_expires_at: user.dealer_expires_at,
+            } as any)
+        }
+
+        if (!Number.isFinite(base) || base <= 0) return null
+        return { base: money(base), role, recruiter }
+    }
+
+    async function loadPackage(packageId: string) {
+        const { data } = await db
+            .from('data_packages')
+            .select('*')
+            .eq('id', packageId)
+            .eq('is_available', true)
+            .eq('ussd_enabled', true)
+            .maybeSingle()
+        return data as any
+    }
+
+    const shopCheckout = (shop: ShopRef, packageId: string, recipient: string) =>
+        computeShopCheckout(db, { shopSlug: shop.slug, packageId, guestPhone: recipient, orderType: 'data' } as any)
+
+    /** The package of a direct sale, if it can still be sold. */
+    async function sellable(packageId: string) {
+        const pkg = await loadPackage(packageId)
+        return pkg && !isNetworkOOS(await getAdminOOSNetworks(db), pkg.network) ? pkg : null
+    }
+
+    /**
+     * Sends the MoMo prompt AFTER the USSD reply, because a handset cannot show a prompt while
+     * a USSD screen is still open.
+     */
+    function chargeAfterSession(reference: string, msisdn: string, provider: string, pesewas: number, email: string, metadata: Record<string, unknown>) {
+        waitUntil((async () => {
+            await new Promise(resolve => setTimeout(resolve, 4000))
+            try {
+                const res = await fetch('https://api.paystack.co/charge', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, amount: pesewas, currency: 'GHS', reference, mobile_money: { phone: msisdn, provider }, metadata }),
+                })
+                const data = await res.json()
+                const status = data?.data?.status
+                if (!data?.status || !['pay_offline', 'pending', 'success'].includes(status)) {
+                    // send_otp and friends cannot be answered once the session is closed.
+                    console.error(`[USSD] charge ${reference} did not start: ${status ?? data?.message ?? 'unknown'}`)
+                }
+            } catch (e) {
+                console.error(`[USSD] charge ${reference} failed:`, e)
+            }
+        })())
+    }
+
+    return {
+        async settings() {
+            const s = await allSettings()
+            return { enabled: String(s.ussd_enabled) === 'true', shopCodeRequired: String(s.ussd_storefront_mode) === 'true' }
+        },
+
+        async isMember(msisdn) {
+            return (await member(msisdn)) !== null
+        },
+
+        async findShop(code) {
+            const clean = code.trim().toUpperCase()
+            if (!/^[A-Z0-9]{3,10}$/.test(clean)) return null
+            // Codes are short, so guessing them is limited per session.
+            if (!(await limitDistributed('ussd-shop-code', sessionId, 5, 300)).allowed) return null
+            const { data } = await db
+                .from('shop_profiles')
+                .select('id, shop_slug, shop_name')
+                .eq('ussd_code', clean)
+                .eq('ussd_active', true)
+                .eq('is_active', true)
+                .eq('approval_status', 'approved')
+                .maybeSingle()
+            return data ? { id: data.id, slug: data.shop_slug, name: String(data.shop_name).slice(0, 30) } : null
+        },
+
+        async listBundles(_msisdn, network, shop) {
+            let oos = await getAdminOOSNetworks(db)
+            if (shop) {
+                const { data } = await db.from('shop_profiles').select('oos_networks').eq('id', shop.id).maybeSingle()
+                oos = mergeOOS(oos, data?.oos_networks)
+            }
+            if (isNetworkOOS(oos, network)) return []
+
+            const { data: packages } = await db
+                .from('data_packages')
+                .select('*')
+                .eq('network', network)
+                .eq('is_available', true)
+                .eq('ussd_enabled', true)
+                .order('sort_order', { ascending: true })
+            if (!packages?.length) return []
+
+            if (shop) {
+                const { data: rows } = await db
+                    .from('shop_pricing')
+                    .select('package_id, selling_price')
+                    .eq('shop_id', shop.id)
+                    .in('package_id', packages.map((p: any) => p.id))
+                const prices = new Map<string, number>((rows ?? []).map((r: any) => [r.package_id, Number(r.selling_price)]))
+                return packages
+                    .filter((p: any) => (prices.get(p.id) ?? 0) > 0)
+                    .map((p: any) => ({ id: p.id, size: String(p.size), price: prices.get(p.id)! }))
+            }
+
+            const priced = await Promise.all(packages.map(async (p: any) => {
+                const price = await guestTotal(p)
+                return price ? { id: p.id as string, size: String(p.size), price } : null
+            }))
+            return priced.filter(Boolean) as Array<{ id: string; size: string; price: number }>
+        },
+
+        async quote(_msisdn, packageId, recipient, shop) {
+            if (shop) {
+                const pkg = await loadPackage(packageId)
+                if (!pkg) return null
+                const checkout = await shopCheckout(shop, packageId, recipient)
+                return checkout.ok ? { size: String(pkg.size), total: money(checkout.totalAmountPesewas / 100) } : null
+            }
+            const pkg = await sellable(packageId)
+            const total = pkg && (await guestTotal(pkg))
+            return total ? { size: String(pkg.size), total } : null
+        },
+
+        async isBlacklisted(phone) {
+            return (await findBlacklistedPhones(db, [phone])).size > 0
+        },
+
+        async wallet(msisdn, packageId) {
+            const user = await member(msisdn)
+            if (!user) return null
+            const pkg = await sellable(packageId)
+            const price = pkg && (await memberPrice(user, pkg))
+            if (!price) return null
+            const { data: wallet } = await db.from('wallets').select('balance').eq('user_id', user.id).maybeSingle()
+            if (!wallet) return null
+            const { data: pin } = await db.from('ussd_wallet_pins').select('user_id').eq('user_id', user.id).maybeSingle()
+            return { balance: Number(wallet.balance), hasPin: !!pin, total: await withFee(price.base) }
+        },
+
+        async checkPin(msisdn, pin) {
+            const user = await member(msisdn)
+            if (!user) return 'locked'
+            const { data: hash, error } = await db.rpc('take_ussd_pin_attempt', { p_user_id: user.id })
+            if (error) throw new Error(`USSD PIN check failed: ${error.message}`)
+            if (!hash) return 'locked'
+            if (!verifyPin(pin, hash)) return 'wrong'
+            await db.from('ussd_wallet_pins').update({ failed_attempts: 0 }).eq('user_id', user.id)
+            return 'ok'
+        },
+
+        async claimSubmit() {
+            const { data, error } = await db
+                .from('ussd_sessions')
+                .update({ completed: true, service_used: 'data', updated_at: new Date().toISOString() })
+                .eq('session_id', sessionId)
+                .eq('completed', false)
+                .select('id')
+            if (error) throw new Error(`USSD submit claim failed: ${error.message}`)
+            return (data?.length ?? 0) === 1
+        },
+
+        async payMomo(msisdn, purchase) {
+            // The payer is always the number that dialled; limit prompts to it across all charge routes.
+            if (!(await limitDistributed('momo-payer', msisdn, 4, 120)).allowed) return { ok: false, message: TEXT.error }
+            const wallet = resolveMomoWallet(msisdn, undefined, false)
+            if (!wallet.ok) return { ok: false, message: TEXT.error }
+
+            if (purchase.shop) {
+                const checkout = await shopCheckout(purchase.shop, purchase.packageId, purchase.recipient)
+                if (!checkout.ok || money(checkout.totalAmountPesewas / 100) !== purchase.total) return { ok: false, message: TEXT.unavailable }
+                const { shop } = checkout
+                // SHOP- references are settled by the existing webhook and processShopOrder.
+                chargeAfterSession(
+                    `SHOP-${shop.id.slice(0, 8)}-USSD-${newToken()}`,
+                    msisdn, wallet.provider, checkout.totalAmountPesewas, buildGuestEmail(msisdn),
+                    {
+                        shop_id: shop.id, shop_name: sanitizeForPaystack(shop.shop_name), shop_slug: shop.shop_slug, slug: shop.shop_slug,
+                        guest_phone: checkout.cleanPhone, fulfillment_mode: shop.fulfillment_mode, channel: 'ussd',
+                        ...checkout.metadataPayload,
+                    },
+                )
+                return { ok: true }
+            }
+
+            // Deliberately no account lookup here: see the SECURITY note at the top.
+            const pkg = await sellable(purchase.packageId)
+            if (!pkg || (await guestTotal(pkg)) !== purchase.total) return { ok: false, message: TEXT.unavailable }
+            const reference = `USSD-${newToken()}`
+            const { error } = await db.from('ussd_pending_orders').insert({
+                session_id: reference,
+                payment_reference: reference,
+                mobile: msisdn,
+                service_type: 'data',
+                operator,
+                user_id: null,
+                price: purchase.total,
+                order_payload: {
+                    packageId: pkg.id, network: pkg.network, size: pkg.size, recipient: purchase.recipient,
+                    costPrice: Number(pkg.cost_price) || 0, category: pkg.category || 'data', sessionId,
+                },
+            })
+            if (error) {
+                console.error('[USSD] could not save pending order:', error.message)
+                return { ok: false, message: TEXT.error }
+            }
+            chargeAfterSession(reference, msisdn, wallet.provider, Math.round(purchase.total * 100), buildGuestEmail(msisdn), { channel: 'ussd' })
+            return { ok: true }
+        },
+
+        async payWallet(msisdn, purchase) {
+            const user = await member(msisdn)
+            const pkg = user && (await sellable(purchase.packageId))
+            const price = pkg && (await memberPrice(user!, pkg))
+            if (!user || !price || (await withFee(price.base)) !== purchase.total) return { ok: false, message: TEXT.unavailable }
+
+            const reference = `USSD-W-${newToken()}`
+            const placed = await placeDataOrders(db, user.id, [{
+                reference_code: reference,
+                phone_number: purchase.recipient,
+                network: pkg.network,
+                size: pkg.size,
+                price: purchase.total,
+                cost_price: Number(pkg.cost_price) || 0,
+                role_at_time: price.role,
+                status: 'pending',
+                fulfillment_method: shouldAutoFulfill(pkg.category) ? 'auto' : 'manual',
+                category: pkg.category || 'data',
+                source: 'ussd',
+            }])
+            if (!placed.ok) return { ok: false, message: placed.code === 'INSUFFICIENT_BALANCE' ? TEXT.lowBalance : TEXT.error }
+            if (placed.duplicate) return { ok: false, message: TEXT.alreadyDone }
+
+            const order = placed.orders[0]
+            waitUntil((async () => {
+                if (price.recruiter) {
+                    await recordPendingSubAgentEarning(db, {
+                        orderReference: reference, orderTable: 'orders',
+                        recruiterId: price.recruiter.recruiterId, subUserId: user.id, amount: price.recruiter.amount,
+                    }).catch(e => console.error('[USSD] recordPendingSubAgentEarning threw:', e))
+                }
+                if (shouldAutoFulfill(pkg.category)) {
+                    await triggerFulfillment(order.id, pkg.network, { email: user.email || 'Unknown', name: user.first_name || 'Customer' })
+                }
+            })())
+            return { ok: true }
+        },
+    }
+}

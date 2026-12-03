@@ -23,6 +23,7 @@ import {
     CreditCard,
     ListChecks,
     UserPlus,
+    Hash,
     type LucideIcon,
 } from 'lucide-react'
 
@@ -98,6 +99,7 @@ export const shopMenuItems: NavItem[] = [
     { href: '/dashboard/shop/pricing', label: 'Pricing', icon: Tag },
     { href: '/dashboard/shop/profit-logs', label: 'Earnings', icon: Activity },
     { href: '/dashboard/shop/withdraw', label: 'Withdraw', icon: Banknote },
+    { href: '/dashboard/shop/ussd', label: 'USSD', icon: Hash },
     { href: '/dashboard/shop/setup', label: 'Shop Profile', icon: Settings },
 ]
 
@@ -159,6 +161,7 @@ export const adminNavGroups: NavGroup[] = [
             { href: '/admin/settings', label: 'Settings', icon: Settings },
             { href: '/admin/mtn-mashup', label: 'MTN Mashup', icon: Package },
             { href: '/admin/sms-broadcast', label: 'SMS Broadcast', icon: Send },
+            { href: '/admin/ussd', label: 'USSD', icon: Hash },
             { href: '/admin/api-keys', label: 'API Keys', icon: Key },
             { href: '/admin/website-requests', label: 'Website Requests', icon: Code2 },
             { href: '/admin/terms', label: 'Terms & Policies', icon: FileText },

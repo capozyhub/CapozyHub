@@ -13,7 +13,7 @@ export interface PlaceItem {
     status: 'pending' | 'queued'
     fulfillment_method: 'auto' | 'manual'
     category: string
-    source?: 'web' | 'api'
+    source?: 'web' | 'api' | 'ussd'
     api_key_id?: string | null
 }
 

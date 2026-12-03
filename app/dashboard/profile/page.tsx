@@ -9,6 +9,7 @@ import { cn, formatDate } from '@/lib/utils'
 import { roleConfig, resolveRoleKey } from '@/lib/roles'
 import { isStrongPassword, PASSWORD_REQUIREMENTS_MESSAGE } from '@/lib/password-validation'
 import { RoleAvatar } from '@/components/dashboard/role-avatar'
+import { UssdPinCard } from '@/components/dashboard/ussd-pin-card'
 import { ClayButton, Notice, PasswordField, PasswordRules, TextField } from '@/components/auth/fields'
 import { FOCUS } from '@/components/auth/auth-shell'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -279,6 +280,8 @@ export default function ProfilePage() {
                     )}
                 </section>
             </div>
+
+            <UssdPinCard />
 
             <section className="neu-raised-sm space-y-4 rounded-3xl p-6" aria-labelledby="account-title">
                 <h2 id="account-title" className="font-display text-xl font-bold tracking-tight">Account</h2>

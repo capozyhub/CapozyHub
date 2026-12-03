@@ -694,7 +694,7 @@ export default function MyOrdersPage() {
                                                 ? "bg-foreground/10 text-foreground"
                                                 : "bg-muted text-muted-foreground"
                                         )}>
-                                            {order.source === 'api' ? 'API' : 'Web'}
+                                            {order.source === 'api' ? 'API' : order.source === 'ussd' ? 'USSD' : 'Web'}
                                         </span>
                                         <span className="text-xs text-muted-foreground font-mono">{order.reference_code}</span>
                                     </div>

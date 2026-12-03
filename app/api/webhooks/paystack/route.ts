@@ -241,6 +241,16 @@ export async function POST(request: NextRequest) {
                 return NextResponse.json({ received: true })
             }
 
+            // Direct USSD purchases (shop USSD sales use SHOP- and were handled above).
+            if (reference && reference.startsWith('USSD-')) {
+                const { processUssdOrder } = await import('@/lib/ussd/order')
+                const ussdResult = await processUssdOrder(reference, paidAmountKobo)
+                if (ussdResult.error === AMOUNT_UNVERIFIED_ERROR) return amountUnverifiedResponse(reference)
+                // A database failure must be redelivered: the customer has paid.
+                if (ussdResult.retry) return NextResponse.json({ error: 'Try again' }, { status: 500 })
+                return NextResponse.json({ received: true })
+            }
+
             // Get payment record for verification
             const { data: payment } = await supabase
                 .from('wallet_payments')

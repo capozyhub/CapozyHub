@@ -21,7 +21,7 @@ npm run lint
 
 ## Scope and the `_parked/` rule
 
-The product was scoped down on purpose. Removed features live in the gitignored `_parked/` folder (original paths preserved), outside the build and never pushed. **Tracked code must never import a parked file; the pushed repo must build from a fresh clone.** Parked: utility bills, Hubtel (all of it), Moolre, MoMo "Send & Claim" (SMS-forward wallet top-up; parked 2026-11-25 as a second payment rail), the commission wallet, the SMS product (shop/business SMS, sender IDs, credits), USSD, Google/passkey/PIN/biometric/phone-OTP auth, the signup promo. Full plan and order: `docs/stage-1-5-scope-down.md`.
+The product was scoped down on purpose. Removed features live in the gitignored `_parked/` folder (original paths preserved), outside the build and never pushed. **Tracked code must never import a parked file; the pushed repo must build from a fresh clone.** Parked: utility bills, Hubtel (all of it), Moolre, MoMo "Send & Claim" (SMS-forward wallet top-up; parked 2026-11-25 as a second payment rail), the commission wallet, the SMS product (shop/business SMS, sender IDs, credits), the old Hubtel USSD (replaced by Uzo, below), Google/passkey/PIN/biometric/phone-OTP auth, the signup promo. Full plan and order: `docs/stage-1-5-scope-down.md`.
 
 What is in scope now:
 - **Payments and payouts: Paystack only** (collections, MoMo transfers, bank list). Ghana bank account names cannot be auto-resolved; the withdraw flow falls back to a typed name that an admin confirms.
@@ -29,6 +29,8 @@ What is in scope now:
 - **Email: Resend only** (`lib/email-service.ts`: `sendEmail` from support@, `sendReceiptEmail` from receipts@).
 - **SMS:** `lib/sms-service.ts` is a provider-neutral seam with no transport wired, so `sendSMS` returns "SMS is not configured". Callers treat a failed send as non-fatal. Only admin broadcast SMS is kept (`app/admin/sms-broadcast`).
 - **Fulfillment:** data bundles go through supplier adapters the owner brings (Rexamart is wired: `lib/rexamart-service.ts`, webhook `app/api/webhooks/rexamart`). The admin Fulfillment page has a "No suppliers yet" state. **Airtime is fulfilled manually** from `/admin/airtime`.
+
+- **USSD: Uzo** (`BRAND.ussdCode`, data bundles only so far). Endpoint `app/api/ussd/uzo/[secret]` (`USSD_CALLBACK_SECRET`); menus in `lib/ussd/engine.ts`; Uzo's wire format in `lib/ussd/uzo.ts`. **All caller-facing text lives in `lib/ussd/labels.ts`**: Uzo does not permit real network names or plain price lists. Uzo cannot take payments: MoMo goes through Paystack Charge after the session ends (`SHOP-` refs settle via the storefront processor, `USSD-` via `lib/ussd/order.ts`), and wallet payment needs the member's PIN (`ussd_wallet_pins`). Requests are unsigned and phone numbers unverified, so a USSD MoMo sale is **never linked to an account** (guest price, `user_id` null), and member pricing or wallet money needs the PIN. Never log a USSD request body. Guard: `scripts/test-ussd-flow.ts`.
 
 ## Architecture
 

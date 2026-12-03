@@ -31,7 +31,7 @@ export function TextField({
     onChange: (v: string) => void
     type?: string
     autoComplete?: string
-    inputMode?: 'tel' | 'email' | 'text'
+    inputMode?: 'tel' | 'email' | 'text' | 'numeric'
     placeholder?: string
     hint?: string
     error?: string
