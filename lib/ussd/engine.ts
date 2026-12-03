@@ -35,7 +35,7 @@ export interface UssdState {
 }
 
 export interface Quote { size: string; total: number }
-/** `total` is the member's own price, which only wallet payment gets. */
+/** `total` is what this account's wallet would be charged. */
 export interface Wallet { balance: number; hasPin: boolean; total: number }
 export type Purchase = { packageId: string; network: string; recipient: string; total: number; shop?: ShopRef }
 

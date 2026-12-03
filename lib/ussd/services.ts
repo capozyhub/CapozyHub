@@ -2,10 +2,13 @@
  * What the menus need from the database and Paystack. Service role: every read of member data
  * is scoped by the number Uzo says is dialling.
  *
+ * Direct sales use the normal role prices (customer, agent, dealer, sub-agent) of the account
+ * holding the dialling number. A shop sale uses the storefront's own pricing.
+ *
  * SECURITY: signup phone numbers are unverified, so a matching number does NOT prove who is
- * dialling. A MoMo sale is therefore never linked to an account and always costs the guest
- * price (data_packages.ussd_price). Only wallet payment, behind the member's PIN, uses the
- * account, its role and sub-agent pricing. A shop sale uses the storefront's own pricing.
+ * dialling. A MoMo sale takes that account's price (never above the public one, see
+ * pickMomoPrice) but is never linked to the account. Only wallet payment, behind the member's
+ * PIN, uses the account itself.
  */
 import { randomBytes } from 'crypto'
 import { waitUntil } from '@vercel/functions'
@@ -26,6 +29,7 @@ import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack } from '@/lib
 import { resolveMomoWallet } from '@/lib/momo-wallet'
 import { TEXT } from './labels'
 import { verifyPin } from './pin'
+import { pickMomoPrice, type RolePrice } from './pricing'
 import type { Purchase, ShopRef, UssdServices } from './engine'
 
 const money = (n: number) => Math.round(n * 100) / 100
@@ -41,16 +45,15 @@ interface Member {
     first_name: string | null
 }
 
-interface MemberPrice {
-    /** What the member pays before the USSD fee. */
-    base: number
-    role: string
-    recruiter: { recruiterId: string; amount: number } | null
-}
-
 export function createUssdServices(db: any, sessionId: string, operator: string | null): UssdServices {
     let settingsCache: Record<string, unknown> | null = null
     const memberCache = new Map<string, Member | null>()
+    const subCache = new Map<string, ReturnType<typeof resolveSubAgentContext>>()
+    /** One lookup per request, however many packages are being priced. */
+    const subContext = (userId: string) => {
+        if (!subCache.has(userId)) subCache.set(userId, resolveSubAgentContext(db, userId))
+        return subCache.get(userId)!
+    }
 
     async function allSettings() {
         if (settingsCache) return settingsCache
@@ -86,20 +89,23 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         return money(base * (1 + percent / 100))
     }
 
-    /** What a Mobile Money sale costs, fee included, or null when it cannot be sold. */
-    async function guestTotal(pkg: any): Promise<number | null> {
-        const base = Number(pkg.ussd_price ?? pkg.price)
-        return Number.isFinite(base) && base > 0 ? withFee(money(base)) : null
+    /** What a Mobile Money sale from this number costs, or null when it cannot be sold. */
+    async function momoQuote(msisdn: string, pkg: any) {
+        const publicPrice = Number(pkg.price)
+        if (!Number.isFinite(publicPrice) || publicPrice <= 0) return null
+        const user = await member(msisdn)
+        const price = pickMomoPrice(money(publicPrice), user ? await memberPrice(user, pkg) : null)
+        return { ...price, total: await withFee(price.base) }
     }
 
-    /** A member's own price, used only for wallet payment. */
-    async function memberPrice(user: Member, pkg: any): Promise<MemberPrice | null> {
+    /** An account's own role price. */
+    async function memberPrice(user: Member, pkg: any): Promise<RolePrice | null> {
         const pricingRole = effectiveRoleFromExpiry(user.role as any, user.agent_expires_at, user.dealer_expires_at)
         const role = ['admin', 'sub-admin', 'subagent'].includes(user.role ?? '') ? user.role! : pricingRole
         let base: number
-        let recruiter: MemberPrice['recruiter'] = null
+        let recruiter: RolePrice['recruiter'] = null
 
-        const sub = await resolveSubAgentContext(db, user.id)
+        const sub = await subContext(user.id)
         if (sub.isSub) {
             if (!sub.effectiveActive || !sub.recruiterId) return null
             if (!isMashupCategory(pkg.category) && !(await hasSubAgentPricingConfigured(db, sub.recruiterId, user.id, 'data', pkg.id))) return null
@@ -107,7 +113,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             if (!resolved.ok) return null
             base = resolved.subCost
             if (resolved.recruiterEarns > 0 && resolved.recruiterId) {
-                recruiter = { recruiterId: resolved.recruiterId, amount: resolved.recruiterEarns }
+                recruiter = { recruiterId: resolved.recruiterId, subUserId: user.id, amount: resolved.recruiterEarns }
             }
         } else {
             base = resolveOwnerCost(pkg, {
@@ -192,7 +198,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             return data ? { id: data.id, slug: data.shop_slug, name: String(data.shop_name) } : null
         },
 
-        async listBundles(_msisdn, network, shop) {
+        async listBundles(msisdn, network, shop) {
             let oos = await getAdminOOSNetworks(db)
             if (shop) {
                 const { data } = await db.from('shop_profiles').select('oos_networks').eq('id', shop.id).maybeSingle()
@@ -222,13 +228,13 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             }
 
             const priced = await Promise.all(packages.map(async (p: any) => {
-                const price = await guestTotal(p)
-                return price ? { id: p.id as string, size: String(p.size), price } : null
+                const quote = await momoQuote(msisdn, p)
+                return quote ? { id: p.id as string, size: String(p.size), price: quote.total } : null
             }))
             return priced.filter(Boolean) as Array<{ id: string; size: string; price: number }>
         },
 
-        async quote(_msisdn, packageId, recipient, shop) {
+        async quote(msisdn, packageId, recipient, shop) {
             if (shop) {
                 const pkg = await loadPackage(packageId)
                 if (!pkg) return null
@@ -236,8 +242,8 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 return checkout.ok ? { size: String(pkg.size), total: money(checkout.totalAmountPesewas / 100) } : null
             }
             const pkg = await sellable(packageId)
-            const total = pkg && (await guestTotal(pkg))
-            return total ? { size: String(pkg.size), total } : null
+            const quote = pkg && (await momoQuote(msisdn, pkg))
+            return quote ? { size: String(pkg.size), total: quote.total } : null
         },
 
         async isBlacklisted(phone) {
@@ -301,9 +307,10 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 return { ok: true }
             }
 
-            // Deliberately no account lookup here: see the SECURITY note at the top.
+            // The number picks the price only. The sale is not linked to its account: see the top.
             const pkg = await sellable(purchase.packageId)
-            if (!pkg || (await guestTotal(pkg)) !== purchase.total) return { ok: false, message: TEXT.unavailable }
+            const quote = pkg && (await momoQuote(msisdn, pkg))
+            if (!quote || quote.total !== purchase.total) return { ok: false, message: TEXT.unavailable }
             const reference = `USSD-${newToken()}`
             const { error } = await db.from('ussd_pending_orders').insert({
                 session_id: reference,
@@ -316,6 +323,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 order_payload: {
                     packageId: pkg.id, network: pkg.network, size: pkg.size, recipient: purchase.recipient,
                     costPrice: Number(pkg.cost_price) || 0, category: pkg.category || 'data', sessionId,
+                    role: quote.role, recruiter: quote.recruiter,
                 },
             })
             if (error) {
@@ -354,7 +362,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 if (price.recruiter) {
                     await recordPendingSubAgentEarning(db, {
                         orderReference: reference, orderTable: 'orders',
-                        recruiterId: price.recruiter.recruiterId, subUserId: user.id, amount: price.recruiter.amount,
+                        ...price.recruiter,
                     }).catch(e => console.error('[USSD] recordPendingSubAgentEarning threw:', e))
                 }
                 if (shouldAutoFulfill(pkg.category)) {

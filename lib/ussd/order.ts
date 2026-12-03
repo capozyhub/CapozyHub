@@ -9,6 +9,7 @@ import { getAdminOOSNetworks, isNetworkOOS } from '@/lib/network-stock'
 import { shouldAutoFulfill } from '@/lib/mashup'
 import { sendAdminPushNotification } from '@/lib/push-service'
 import { triggerFulfillment } from '@/lib/fulfillment-trigger'
+import { recordPendingSubAgentEarning } from '@/lib/sub-agent-earnings'
 
 export type UssdSettleResult = { success: boolean; error?: string; retry?: boolean }
 
@@ -36,11 +37,19 @@ export async function processUssdOrder(reference: string, paidPesewas: number, d
         .update({ status: 'fulfilled', fulfilled_at: new Date().toISOString() })
         .eq('id', pending.id)
 
+    /** A sub-agent price carries the recruiter's margin. Safe to repeat: one row per order. */
+    const recordEarning = async () => {
+        if (!p.recruiter) return
+        await recordPendingSubAgentEarning(db, { orderReference: reference, orderTable: 'orders', ...p.recruiter })
+            .catch(e => console.error(`[USSD] ${reference}: recruiter earning not recorded:`, e))
+    }
+
     // An earlier delivery may have created the order and died before marking the row. Look
     // first, so a delivered order can never also be recorded as owing a refund.
     const { data: existing, error: existingError } = await db.from('orders').select('id').eq('reference_code', reference).maybeSingle()
     if (existingError) return { success: false, error: existingError.message, retry: true }
     if (existing) {
+        await recordEarning()
         const { error } = await markFulfilled()
         return error ? { success: false, error: error.message, retry: true } : { success: true }
     }
@@ -81,7 +90,7 @@ export async function processUssdOrder(reference: string, paidPesewas: number, d
             size: p.size,
             price: Number(pending.price),
             cost_price_at_time: p.costPrice,
-            role_at_time: 'customer',
+            role_at_time: p.role ?? 'customer',
             status: 'pending',
             payment_status: 'paid',
             reference_code: reference,
@@ -94,6 +103,7 @@ export async function processUssdOrder(reference: string, paidPesewas: number, d
 
     if (insertError && insertError.code !== '23505') return { success: false, error: insertError.message, retry: true }
 
+    await recordEarning()
     const { error: markError } = await markFulfilled()
     if (markError) console.error(`[USSD] ${reference}: order made but pending row not marked:`, markError.message)
     if (insertError) return { success: true } // another delivery of this webhook created the order

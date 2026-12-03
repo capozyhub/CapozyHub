@@ -4,15 +4,14 @@ import { useCallback, useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { ClayButton, Notice, TextField } from '@/components/auth/fields'
 import { FOCUS } from '@/components/auth/auth-shell'
-import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { BRAND } from '@/lib/brand'
 import { toast } from '@/lib/toast'
 import { cn, formatCurrency, formatDate } from '@/lib/utils'
 
 interface Pkg {
-    id: string; network: string; size: string; price: number; cost_price: number
-    ussd_price: number | null; ussd_enabled: boolean; is_available: boolean
+    id: string; network: string; size: string; price: number
+    agent_price: number | null; dealer_price: number | null; ussd_enabled: boolean; is_available: boolean
 }
 interface Payment { payment_reference: string; mobile: string; price: number; status: string; created_at: string }
 interface Data { settings: Record<string, string>; packages: Pkg[]; payments: Payment[]; secretConfigured: boolean }
@@ -118,10 +117,10 @@ export default function AdminUssdPage() {
             <section className="neu-raised space-y-3 rounded-[2rem] p-5 sm:p-6">
                 <div>
                     <h2 className="font-display text-xl font-bold tracking-tight">Packages on USSD</h2>
-                    <p className="text-sm text-muted-foreground">The USSD price is charged on every Mobile Money sale. Members get their own price only when paying from their wallet. Leave it empty to use the normal price.</p>
+                    <p className="text-sm text-muted-foreground">USSD uses your normal role prices, set under Packages. The number that dials gets its account&apos;s price; everyone else pays the customer price. Mobile Money never costs more than the customer price.</p>
                 </div>
                 {data.packages.length === 0 && <Notice>No data packages yet. Add them under Packages.</Notice>}
-                {data.packages.map(p => <PackageRow key={`${p.id}-${p.ussd_price}`} pkg={p} disabled={saving} onSave={(change) => patch({ package: { id: p.id, ...change } }, `${p.network} ${p.size} saved`)} />)}
+                {data.packages.map(p => <PackageRow key={p.id} pkg={p} disabled={saving} onToggle={(ussd_enabled) => patch({ package: { id: p.id, ussd_enabled } }, `${p.network} ${p.size} saved`)} />)}
             </section>
 
             <section className="neu-raised space-y-3 rounded-[2rem] p-5 sm:p-6">
@@ -141,26 +140,18 @@ export default function AdminUssdPage() {
     )
 }
 
-function PackageRow({ pkg, disabled, onSave }: { pkg: Pkg; disabled: boolean; onSave: (change: { ussd_enabled: boolean; ussd_price: number | null }) => void }) {
-    const [price, setPrice] = useState(pkg.ussd_price?.toString() ?? '')
-    const parsed = price.trim() === '' ? null : Number(price)
-    const invalid = parsed !== null && !(parsed > 0)
-    const guestPays = parsed ?? Number(pkg.price)
-    const belowCost = pkg.cost_price > 0 && guestPays < Number(pkg.cost_price)
-
+function PackageRow({ pkg, disabled, onToggle }: { pkg: Pkg; disabled: boolean; onToggle: (enabled: boolean) => void }) {
     return (
-        <div className="neu-raised-sm flex flex-wrap items-center gap-3 rounded-2xl p-4">
+        <div className="neu-raised-sm flex items-center gap-3 rounded-2xl p-4">
             <div className="min-w-0 flex-1">
-                <p className="font-semibold">{pkg.network} {pkg.size}</p>
-                <p className="text-sm text-muted-foreground">Normal {formatCurrency(pkg.price)}{!pkg.is_available && ' · unavailable'}</p>
-                {belowCost && <p className="text-sm font-semibold text-red-600 dark:text-red-400">USSD price is below cost.</p>}
+                <p className="font-semibold">{pkg.network} {pkg.size}{!pkg.is_available && ' · unavailable'}</p>
+                <p className="text-sm text-muted-foreground">
+                    Customer {formatCurrency(pkg.price)}
+                    {Number(pkg.agent_price) > 0 && ` · Agent ${formatCurrency(Number(pkg.agent_price))}`}
+                    {Number(pkg.dealer_price) > 0 && ` · Dealer ${formatCurrency(Number(pkg.dealer_price))}`}
+                </p>
             </div>
-            <div className="neu-inset w-32 rounded-xl">
-                <Input aria-label={`USSD price for ${pkg.network} ${pkg.size}`} inputMode="decimal" placeholder="USSD price" value={price} onChange={e => setPrice(e.target.value)} className="border-0 bg-transparent" />
-            </div>
-            <button type="button" disabled={disabled || invalid || parsed === pkg.ussd_price} onClick={() => onSave({ ussd_enabled: pkg.ussd_enabled, ussd_price: parsed })}
-                className={cn('neu-raised-sm neu-press min-h-[2.75rem] rounded-full px-4 text-sm font-semibold disabled:opacity-50', FOCUS)}>Save price</button>
-            <Switch aria-label={`Sell ${pkg.network} ${pkg.size} on USSD`} checked={pkg.ussd_enabled} disabled={disabled || invalid} onCheckedChange={v => onSave({ ussd_enabled: v, ussd_price: parsed })} />
+            <Switch aria-label={`Sell ${pkg.network} ${pkg.size} on USSD`} checked={pkg.ussd_enabled} disabled={disabled} onCheckedChange={onToggle} />
         </div>
     )
 }

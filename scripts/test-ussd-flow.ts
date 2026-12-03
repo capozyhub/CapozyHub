@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { advance, start, type Purchase, type UssdServices, type UssdState, type Reply } from '../lib/ussd/engine'
 import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
 import { hashPin, isWeakPin, verifyPin } from '../lib/ussd/pin'
+import { pickMomoPrice } from '../lib/ussd/pricing'
 import { TEXT, networkLabel, shopLabel, sizeLabel } from '../lib/ussd/labels'
 import { DATA_NETWORKS } from '../lib/network-stock'
 
@@ -161,6 +162,15 @@ async function main() {
     assert.equal(parseUzoRequest({ sessionID: '123', msisdn: 'nope', ussdServiceOp: '1' }), null)
     assert.equal(uzoReply('x', false).ussdServiceOp, 2)
     assert.equal(uzoReply('x', true).ussdServiceOp, 17)
+
+    // Mobile Money takes the dialler's role price, never more than the public price.
+    {
+        const earn = { recruiterId: 'r', subUserId: 's', amount: 1 }
+        assert.deepEqual(pickMomoPrice(10, null), { base: 10, role: 'customer', recruiter: null })
+        assert.equal(pickMomoPrice(10, { base: 8, role: 'agent', recruiter: null }).base, 8)
+        assert.deepEqual(pickMomoPrice(10, { base: 9, role: 'subagent', recruiter: earn }).recruiter, earn)
+        assert.deepEqual(pickMomoPrice(10, { base: 12, role: 'subagent', recruiter: earn }), { base: 10, role: 'customer', recruiter: null })
+    }
 
     // The URL secret fails closed.
     const secret = 'a'.repeat(32)

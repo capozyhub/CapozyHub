@@ -19,7 +19,6 @@ const patchSchema = z.union([
         package: z.object({
             id: z.string().uuid(),
             ussd_enabled: z.boolean(),
-            ussd_price: z.number().positive().max(100000).nullable(),
         }).strict(),
     }).strict(),
 ])
@@ -31,7 +30,7 @@ export async function GET() {
     const db = createServerClient() as any
     const [settings, packages, payments] = await Promise.all([
         db.from('admin_settings').select('key, value').in('key', SETTING_KEYS),
-        db.from('data_packages').select('id, network, size, price, cost_price, ussd_price, ussd_enabled, is_available').order('network').order('sort_order'),
+        db.from('data_packages').select('id, network, size, price, agent_price, dealer_price, ussd_enabled, is_available').order('network').order('sort_order'),
         db.from('ussd_pending_orders').select('payment_reference, mobile, price, status, created_at').not('payment_reference', 'is', null).order('created_at', { ascending: false }).limit(30),
     ])
     if (settings.error || packages.error || payments.error) {

@@ -9,7 +9,7 @@ const supabaseAdmin = createClient(
     { auth: { autoRefreshToken: false, persistSession: false } }
 )
 
-const PRICE_ROLES = ['price', 'agent_price', 'dealer_price', 'ussd_price', 'cost_price'] as const
+const PRICE_ROLES = ['price', 'agent_price', 'dealer_price', 'cost_price'] as const
 
 const bulkPricingSchema = z.object({
     network: z.enum(['MTN', 'Telecel', 'AT-iShare', 'AT-BigTime']),

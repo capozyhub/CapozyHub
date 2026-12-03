@@ -54,7 +54,7 @@ export function UssdPinCard() {
                         ? 'Your PIN is locked after three wrong tries. Set a new one to pay from your wallet again.'
                         : status.hasPin
                             ? 'Your PIN is set. You can pay from your wallet when you dial from your account number.'
-                            : 'Set a 4-digit PIN to pay from your wallet, at your own price, when you dial from your account number.'}
+                            : 'Set a 4-digit PIN to pay from your wallet when you dial from your account number.'}
                 </p>
             </div>
             {open ? (
