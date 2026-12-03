@@ -6,6 +6,11 @@ import assert from 'node:assert/strict'
 import { advance, start, type Purchase, type UssdServices, type UssdState, type Reply } from '../lib/ussd/engine'
 import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
 import { hashPin, isWeakPin, verifyPin } from '../lib/ussd/pin'
+import { TEXT, networkLabel, shopLabel, sizeLabel } from '../lib/ussd/labels'
+import { DATA_NETWORKS } from '../lib/network-stock'
+
+/** Words Uzo does not permit on screen. */
+const FORBIDDEN = /MTN|Telecel|Voda|Airtel|Tigo|iShare|BigTime|\bAT-|data|bundle|\d\s*[GM]B\b|\bGB\b|GHS|GH₵/i
 
 const ME = '0241234567' // an MTN prefix
 const bundles = Array.from({ length: 7 }, (_, i) => ({ id: `p${i + 1}`, size: `${i + 1}GB`, price: (i + 1) * 5 }))
@@ -36,7 +41,7 @@ async function press(services: UssdServices, from: Reply, ...inputs: string[]): 
         assert.equal(reply.end, false, `session ended before "${input}": ${reply.message}`)
         reply = await advance(ME, reply.state as UssdState, input, services)
         assert.ok(reply.message.length <= 182, `screen too long (${reply.message.length}): ${reply.message}`)
-        assert.doesNotMatch(reply.message, /\b(MTN|Telecel|AirtelTigo|GHS?)\b|\bAT-|\d\s*GB\b|GH₵/i, `forbidden word on screen: ${reply.message}`)
+        assert.doesNotMatch(reply.message, FORBIDDEN, `forbidden word on screen: ${reply.message}`)
     }
     return reply
 }
@@ -129,6 +134,24 @@ async function main() {
         const reply = await press(services, await start(ME, services, { saved }), '1')
         assert.equal(reply.state!.step, 'confirm')
         assert.equal(paid.length, 0)
+    }
+
+    // Permitted wording: every fixed text, network, size and owner-typed shop name.
+    assert.deepEqual(DATA_NETWORKS.map(networkLabel), ['Yello', 'Red', 'ATShare', 'ATBigTym'])
+    assert.deepEqual(['1GB', '20gb', '86mb+83.24 minutes '].map(sizeLabel), ['1Gg', '20Gg', '86Mg+83.24 mins'])
+    assert.equal(shopLabel('MTN Data Bundles by Ama'), 'Yello by Ama')
+    assert.equal(shopLabel('DATA'), TEXT.welcome)
+    for (const name of ['AirtelTigo 5GB Deals', 'VodafoneDataHub', 'Telecel & AT-iShare BigTime GHS']) {
+        assert.doesNotMatch(shopLabel(name), FORBIDDEN, shopLabel(name))
+    }
+    for (const value of Object.values(TEXT)) {
+        const text = typeof value === 'function' ? (value as (...a: unknown[]) => string)(...(value === TEXT.confirm ? ['MTN', '5GB', ME, 10] : [10, 20])) : value
+        assert.doesNotMatch(text, FORBIDDEN, text)
+    }
+    {
+        const { services } = fakes({ findShop: async () => ({ id: 's1', slug: 'shop', name: 'MTN Data Shop' }) })
+        const home = await start(ME, services, { shopCode: 'AB12' })
+        assert.doesNotMatch(home.message, FORBIDDEN, home.message)
     }
 
     // Uzo's wire format.

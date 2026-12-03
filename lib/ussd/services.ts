@@ -189,7 +189,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 .eq('is_active', true)
                 .eq('approval_status', 'approved')
                 .maybeSingle()
-            return data ? { id: data.id, slug: data.shop_slug, name: String(data.shop_name).slice(0, 30) } : null
+            return data ? { id: data.id, slug: data.shop_slug, name: String(data.shop_name) } : null
         },
 
         async listBundles(_msisdn, network, shop) {

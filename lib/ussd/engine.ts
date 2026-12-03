@@ -7,7 +7,7 @@
  */
 import { DATA_NETWORKS } from '@/lib/network-stock'
 import { checkRecipientNetwork, validateGhanaianPhone } from '@/lib/phone-validation'
-import { TEXT, amountLabel, networkLabel, sizeLabel } from './labels'
+import { TEXT, amountLabel, networkLabel, shopLabel, sizeLabel } from './labels'
 
 export const PAGE_SIZE = 5
 
@@ -67,7 +67,7 @@ const lines = (...parts: Array<string | false | undefined>) => parts.filter(Bool
 // ── Screens ──────────────────────────────────────────────────────────────────
 
 function homeScreen(shop?: ShopRef, notice?: string): Reply {
-    return ask(lines(notice, shop?.name ?? TEXT.welcome, `1. ${TEXT.serviceData}`, TEXT.exit), { step: 'home', shop })
+    return ask(lines(notice, shop ? shopLabel(shop.name) : TEXT.welcome,`1. ${TEXT.serviceData}`, TEXT.exit), { step: 'home', shop })
 }
 
 function networkScreen(shop?: ShopRef, notice?: string): Reply {
