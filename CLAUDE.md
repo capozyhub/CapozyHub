@@ -73,6 +73,7 @@ Palette follows the logo (`brand/capozy-logo-source.jpg`): black, gold (`brand-5
 When redesigning a page: change layout **and** tone (headings, empty states, button labels, toasts, helper text in plain, direct language), not just colours, and audit the page for bugs while you are in it. One reviewable commit per page.
 
 ## Working agreements
+- **Brainstorm before building.** For any new feature, bug fix or behaviour change, start with the `superpowers:brainstorming` skill (`superpowers:systematic-debugging` first for a bug): investigate, ask the owner your questions, and agree the approach before editing code.
 - Work in staged, build-gated steps: `npx tsc --noEmit`, `npx next build`, the guard tests, then commit locally. **Push only after the owner approves.**
 - Use the `payments-security-reviewer` agent on any route that touches money, wallets, fulfillment or roles; use `/code-review` and `/security-review` before pushes. Superpowers skills (brainstorming, writing-plans, TDD, verification-before-completion) apply as usual.
 - Never reintroduce a removed feature, a second payment or email provider, or a hard-coded supplier. Parked means parked.
