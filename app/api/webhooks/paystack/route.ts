@@ -238,6 +238,8 @@ export async function POST(request: NextRequest) {
                 console.log(`[PaystackWebhook] Routing shop order: ${reference}`)
                 const shopResult = await processShopOrder(reference, metadata, paidAmountKobo, metadata?.slug)
                 if (shopResult?.error === AMOUNT_UNVERIFIED_ERROR) return amountUnverifiedResponse(reference)
+                // The customer has paid but the order could not be saved: ask Paystack to redeliver.
+                if (shopResult?.retry) return NextResponse.json({ error: 'Try again' }, { status: 500 })
                 return NextResponse.json({ received: true })
             }
 

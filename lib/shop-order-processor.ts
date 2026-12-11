@@ -41,6 +41,85 @@ async function recordPaidButUnfulfilled(
     }
 }
 
+/**
+ * Writes the internal `orders` row that mirrors a storefront sale (it is what fulfilment claims
+ * and what the buyer's order log reads). Returns false on a real failure; a duplicate
+ * reference means the row already exists, which is fine.
+ */
+async function insertMirrorOrder(db: any, reference: string, row: {
+    userId: string; phone: string; network: string; size: string; price: number; cost: number
+    role: string; shopName: string | null | undefined; shopOrderId: string
+}): Promise<boolean> {
+    const { error } = await db.from('orders').insert({
+        user_id: row.userId,
+        phone_number: row.phone,
+        network: row.network,
+        size: row.size,
+        price: row.price,
+        cost_price_at_time: row.cost,
+        role_at_time: row.role,
+        status: 'pending',
+        payment_status: 'paid',
+        reference_code: shopMirrorReference(reference),
+        fulfillment_method: 'auto',
+        shop_name: row.shopName,
+        shop_order_id: row.shopOrderId,
+    })
+    if (error && (error as any).code !== '23505') {
+        console.error(`[Shop Order Processor] mirror order insert failed for ${reference}:`, error)
+        return false
+    }
+    return true
+}
+
+/**
+ * A replay found an order that is still open. An earlier run may have died after the
+ * shop_orders insert, so make sure the two things nothing else retries are in place: the
+ * mirror `orders` row (fresh, unfulfilled sales only) and the owner's profit credit. Both are
+ * idempotent. Fulfilment is not re-triggered here: the refulfil cron picks up the restored row
+ * only when admin_settings.auto_refulfill_enabled is 'true'; otherwise an admin dispatches it.
+ */
+async function repairOpenOrder(db: any, orderId: string, reference: string): Promise<void> {
+    const { data: so } = await db
+        .from('shop_orders')
+        .select('shop_id, guest_phone, network, package_size, selling_price, cost_price, owner_role_at_time, status, refund_method, created_at')
+        .eq('id', orderId)
+        .maybeSingle()
+    if (!so) return
+
+    // Only a fresh, still-unfulfilled sale may get its log row back. An old or finished sale
+    // whose row was deleted (retention purge) must not come back as a pending order that
+    // could be dispatched a second time.
+    const fresh = Date.now() - new Date(so.created_at).getTime() < MIRROR_REPAIR_WINDOW_MS
+    const mirrorRepairable = fresh && ['pending', 'queued'].includes(so.status) && !so.refund_method
+
+    if (mirrorRepairable && /^[A-Za-z0-9_-]{6,120}$/.test(reference)) {
+        const byOrder = await db.from('orders').select('id').eq('shop_order_id', orderId).limit(1).maybeSingle()
+        const byRef = byOrder.error || byOrder.data
+            ? null
+            : await db.from('orders').select('id').in('reference_code', shopMirrorReferenceCandidates(reference)).limit(1).maybeSingle()
+        const lookupFailed = !!(byOrder.error || byRef?.error)
+        const mirror = byOrder.data || byRef?.data
+        if (!lookupFailed && !mirror) await restoreMirror(db, orderId, reference, so)
+    }
+
+    // Idempotent RPC: "Already credited" and "No profit to credit" are benign.
+    await creditShopProfit(orderId).catch((e) => console.error('[Shop Order Processor] repair profit credit threw:', e))
+}
+
+const MIRROR_REPAIR_WINDOW_MS = 6 * 60 * 60 * 1000
+
+async function restoreMirror(db: any, orderId: string, reference: string, so: any): Promise<void> {
+    const { data: shop } = await db.from('shop_profiles').select('owner_id, shop_name').eq('id', so.shop_id).maybeSingle()
+    if (!shop?.owner_id) return
+    const ok = await insertMirrorOrder(db, reference, {
+        userId: shop.owner_id, phone: so.guest_phone, network: so.network, size: so.package_size,
+        price: Number(so.selling_price), cost: Number(so.cost_price), role: so.owner_role_at_time || 'customer',
+        shopName: shop.shop_name, shopOrderId: orderId,
+    })
+    console.log(`[Shop Order Processor] repair: mirror order for ${reference} ${ok ? 'restored' : 'FAILED'}`)
+}
+
 // In-memory lock to prevent race conditions between frontend verification and Paystack webhooks
 const processingLocks = new Set<string>();
 
@@ -68,7 +147,7 @@ export async function processShopOrder(
     },
     paidAmountPesewas: number,
     slug?: string
-): Promise<{ success: boolean; error?: string; orderId?: string; isDuplicate?: boolean }> {
+): Promise<{ success: boolean; error?: string; orderId?: string; isDuplicate?: boolean; retry?: boolean }> {
     if (!hasProviderAmount(paidAmountPesewas)) {
         console.error(`[Shop Order Processor] Amount missing for ${reference}; leaving it for the next webhook or reconciliation run`)
         return { success: false, error: AMOUNT_UNVERIFIED_ERROR }
@@ -105,6 +184,8 @@ export async function processShopOrder(
                 if (!['refunded', 'failed'].includes(existingOrder.status)) {
                     await repairSubAgentEarning(db, existingOrder.id, reference, metadata)
                         .catch((e: any) => console.error('[Shop Order Processor] replay repair threw:', e))
+                    await repairOpenOrder(db, existingOrder.id, reference)
+                        .catch((e: any) => console.error('[Shop Order Processor] open-order repair threw:', e))
                 }
 
                 processingLocks.delete(reference);
@@ -409,7 +490,10 @@ export async function processShopOrder(
                     return { success: true, isDuplicate: true }
                 }
                 console.error('[Shop Order Processor] Failed to create shop order:', createError)
-                return { success: false, error: 'Order creation failed' }
+                // The customer has paid: ask the webhook to be redelivered.
+                // Only a transient failure: a constraint or data error (class 22/23) would fail again.
+                const code = String((createError as any).code ?? '')
+                return { success: false, error: 'Order creation failed', retry: !/^2[23]/.test(code) }
             }
             orderId = newOrder?.id
 
@@ -428,20 +512,18 @@ export async function processShopOrder(
                 }).catch((e) => console.error('[Shop Order Processor] recordPendingSubAgentEarning threw:', e))
             }
 
-            await db.from('orders').insert({
-                user_id: shopProfile?.owner_id,
-                phone_number: metadata.guest_phone,
+            // A failure here is repaired by the next replay (repairOpenOrder), which the
+            // payment sweep triggers for any order that is still open.
+            await insertMirrorOrder(db, reference, {
+                userId: shopProfile?.owner_id,
+                phone: metadata.guest_phone,
                 network: metadata.network,
                 size: metadata.package_size || `${metadata.airtime_amount} Airtime`,
                 price: verifiedSellingPrice,
-                cost_price_at_time: verifiedCostPrice,
-                role_at_time: ownerRole,
-                status: 'pending',
-                payment_status: 'paid',
-                reference_code: shopMirrorReference(reference),
-                fulfillment_method: 'auto',
-                shop_name: shopProfile?.shop_name || slug,
-                shop_order_id: orderId
+                cost: verifiedCostPrice,
+                role: ownerRole,
+                shopName: shopProfile?.shop_name || slug,
+                shopOrderId: orderId!,
             })
 
             // Mirror airtime orders to the primary airtime_orders ledger
@@ -541,7 +623,9 @@ export async function processShopOrder(
 
     } catch (error) {
         console.error('[Shop Order Processor] Critical error:', error)
-        return { success: false, error: 'Internal processor error' }
+        // A TypeError/RangeError means the payload itself is malformed (e.g. forged metadata):
+        // redelivering it would only fail the same way.
+        return { success: false, error: 'Internal processor error', retry: !(error instanceof TypeError || error instanceof RangeError) }
     } finally {
         // Clear lock after processing completes or fails
         processingLocks.delete(reference);

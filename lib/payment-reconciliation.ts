@@ -175,6 +175,12 @@ export async function verifyAndProcessReference(reference: string): Promise<Veri
       const r: ProcessorResult = await processShopOrder(reference, metadata, tx.amount || 0, metadata.slug || metadata.shop_slug)
       return { ok: !!r?.success, reference, source, paystackStatus, amount, processed: !!r?.success, alreadyProcessed: r?.isDuplicate, error: r?.success ? undefined : r?.error }
     }
+    // Storefront AFA registrations (SHOPAFA-) have their own processor, not wallet_payments.
+    if (reference.startsWith('SHOPAFA-')) {
+      const { processShopAfaOrder } = await import('@/lib/shop-afa-order-processor')
+      const r: ProcessorResult = await processShopAfaOrder(reference, metadata, tx.amount || 0, metadata.shop_slug)
+      return { ok: !!r?.success, reference, source, paystackStatus, amount, processed: !!r?.success, alreadyProcessed: r?.isDuplicate, error: r?.success ? undefined : r?.error }
+    }
     // Direct USSD purchases have their own pending table, not wallet_payments.
     if (reference.startsWith('USSD-')) {
       const { processUssdOrder } = await import('@/lib/ussd/order')

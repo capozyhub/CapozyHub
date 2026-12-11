@@ -3,6 +3,7 @@ import { validateCronAuth } from '@/lib/cron-utils'
 import { runPendingPaymentCheck } from '@/lib/pending-payment-runner'
 import { createServerClient } from '@/lib/supabase'
 import { reconcileUssdPayments } from '@/lib/ussd/reconcile'
+import { sweepShopPayments } from '@/lib/shop-payment-sweep'
 
 export async function GET(request: NextRequest) {
   const authError = validateCronAuth(request)
@@ -20,11 +21,18 @@ export async function GET(request: NextRequest) {
       console.error('[cron/verify-pending-payments] USSD sweep failed:', e)
       return null
     })
+    // Storefront payments (SHOP-, SHOPAFA-, RC-) have no wallet_payments row either: recover any
+    // that Paystack confirmed but we never finished.
+    const shop = await sweepShopPayments(createServerClient()).catch((e) => {
+      console.error('[cron/verify-pending-payments] shop sweep failed:', e)
+      return null
+    })
     // Surface systemic failures as non-200 so the external scheduler (cronjob.org) flags them
     // instead of seeing a perpetual green run with verified:0.
+    const failed = result.hadSystemicError || !!shop?.unreachable
     return NextResponse.json(
-      { success: !result.hadSystemicError, ...result, ussd },
-      { status: result.hadSystemicError ? 500 : 200 },
+      { success: !failed, ...result, ussd, shop },
+      { status: failed ? 500 : 200 },
     )
   } catch (error) {
     console.error('[cron/verify-pending-payments]', error)
