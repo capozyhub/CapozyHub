@@ -1,7 +1,11 @@
 import { Metadata } from 'next'
 import { notFound } from 'next/navigation'
-import { createServerComponentClient } from '@/lib/supabase-server'
+import { createServerClient } from '@/lib/supabase'
 import ResultsCheckerRetrieveClient from './ResultsCheckerRetrieveClient'
+
+// Service role, scoped below to one approved, active shop and to its public contact
+// columns. Signed-in members can only read their own shop_profiles row through RLS, so
+// a cookie client here would 404 for any logged-in buyer.
 
 interface Props {
     params: Promise<{ shopSlug: string }>
@@ -11,7 +15,7 @@ export const dynamic = 'force-dynamic'
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
     const { shopSlug } = await params
-    const supabase = await createServerComponentClient()
+    const supabase = createServerClient()
 
     const { data: shop } = await (supabase
         .from('shop_profiles')
@@ -33,7 +37,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function ResultsCheckerRetrievePage({ params }: Props) {
     const { shopSlug } = await params
-    const supabase = await createServerComponentClient()
+    const supabase = createServerClient()
 
     const { data: shop } = await (supabase
         .from('shop_profiles')

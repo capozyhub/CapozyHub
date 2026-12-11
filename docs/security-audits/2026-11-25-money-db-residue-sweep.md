@@ -188,11 +188,15 @@ confirmed a suspended user cannot change `suspended_until` and an owner cannot i
   (10/hour each); `order-status` moved to a global, trusted-IP limit.
 - **[Medium, fixed] 13 public storefront routes keyed rate limits on the spoofable leftmost
   `X-Forwarded-For`.** All now use `lib/request-ip.ts` (x-real-ip, then the rightmost hop).
-- **[Medium, open] Any signed-in user can read every approved shop's full `shop_profiles` row**
-  (admin approval/pricing notes, per-shop fee and withdrawal overrides, `approved_by`, sender-ID
-  state). `authenticated` has table-level SELECT and the policy allows approved+active shops.
-  Anon is correctly limited to display columns. Fix needs a public view for non-owners, because
-  owners read their own full row from the browser; design change, not rushed.
+- **[Medium, fixed 2026-11-27] Any signed-in user could read every approved shop's full
+  `shop_profiles` row** (admin approval/pricing notes, per-shop fee and withdrawal overrides,
+  `approved_by`, sender-ID state). `authenticated` had table-level SELECT and the one policy
+  allowed approved+active shops for every role. No view was needed: every storefront read of
+  another shop already goes through the service role. Migration
+  `20261127_shop_profiles_read_scope.sql` splits the policy (anon: approved+active, display
+  columns as before; authenticated: own shop, or all for admin/sub-admin) and drops unused
+  TRUNCATE/TRIGGER/REFERENCES/INSERT/DELETE privileges. The one cookie-client storefront page
+  (`app/shop/[shopSlug]/results-checker/retrieve`) moved to the service role.
 - **[Medium, fixed 2026-11-26] Shop mirror reference collisions.** Orders mirrored from storefront sales use
   `SHOP-${reference.slice(-10)}` (`lib/shop-order-processor.ts`), about 1 timestamp digit + 32
   random bits. `orders.reference_code` is UNIQUE, so a collision makes the mirror insert fail for a
