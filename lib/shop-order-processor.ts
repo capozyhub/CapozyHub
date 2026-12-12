@@ -9,7 +9,7 @@ import { resolveSubAgentContext } from '@/lib/sub-agent-account'
 import { resolveSubAgentDataCost } from '@/lib/sub-agent-data-pricing'
 import { recordPendingSubAgentEarning } from '@/lib/sub-agent-earnings'
 import { repairSubAgentEarning } from '@/lib/sub-agent-earning-repair'
-import { resolveMashupShopFee } from '@/lib/shop-checkout'
+import { resolveMashupShopFee, readUssdFeePercent, shopDataTotal } from '@/lib/shop-checkout'
 import { fulfillOrder as rexamartFulfillOrder, isRexamartConfigured } from '@/lib/rexamart-service'
 import { claimForDispatchByShopOrderId, acceptDispatch, releaseClaim } from '@/lib/dispatch-claim'
 import { shopMirrorReference, shopMirrorReferenceCandidates } from '@/lib/shop-mirror-reference'
@@ -49,8 +49,11 @@ async function recordPaidButUnfulfilled(
 async function insertMirrorOrder(db: any, reference: string, row: {
     userId: string; phone: string; network: string; size: string; price: number; cost: number
     role: string; shopName: string | null | undefined; shopOrderId: string
+    /** 'ussd' for a sale made on the USSD menu; left to the table default otherwise. */
+    source?: 'ussd'
 }): Promise<boolean> {
     const { error } = await db.from('orders').insert({
+        ...(row.source ? { source: row.source } : {}),
         user_id: row.userId,
         phone_number: row.phone,
         network: row.network,
@@ -82,7 +85,7 @@ async function insertMirrorOrder(db: any, reference: string, row: {
 async function repairOpenOrder(db: any, orderId: string, reference: string): Promise<void> {
     const { data: so } = await db
         .from('shop_orders')
-        .select('shop_id, guest_phone, network, package_size, selling_price, cost_price, owner_role_at_time, status, refund_method, created_at')
+        .select('shop_id, guest_phone, network, package_size, selling_price, cost_price, owner_role_at_time, status, refund_method, created_at, source')
         .eq('id', orderId)
         .maybeSingle()
     if (!so) return
@@ -116,6 +119,7 @@ async function restoreMirror(db: any, orderId: string, reference: string, so: an
         userId: shop.owner_id, phone: so.guest_phone, network: so.network, size: so.package_size,
         price: Number(so.selling_price), cost: Number(so.cost_price), role: so.owner_role_at_time || 'customer',
         shopName: shop.shop_name, shopOrderId: orderId,
+        source: so.source === 'ussd' ? 'ussd' : undefined,
     })
     console.log(`[Shop Order Processor] repair: mirror order for ${reference} ${ok ? 'restored' : 'FAILED'}`)
 }
@@ -144,6 +148,10 @@ export async function processShopOrder(
         use_exact_amount?: boolean;
         original_amount?: number;
         bundle_preference?: string;
+        /** 'ussd' when the sale was made on the USSD menu. */
+        channel?: string;
+        /** The USSD fee percent that was charged (USSD sales only). */
+        ussd_fee_percent?: number;
     },
     paidAmountPesewas: number,
     slug?: string
@@ -363,8 +371,17 @@ export async function processShopOrder(
             }
 
             const dbSellingPrice = shopPrice ? parseFloat(shopPrice.selling_price) : (dbSubCost as number)
-            const paystackFee = Math.round(dbSellingPrice * (paystackFeePercent / 100) * 100) / 100
-            expectedTotalPesewas = Math.round((dbSellingPrice + paystackFee) * 100)
+            // A USSD sale also carries the admin's USSD fee, re-read from the DB here. The channel
+            // flag can only RAISE the expected total, so a forged one just fails the amount check.
+            // The admin may change the fee between the MoMo prompt and this webhook, so the percent
+            // that was charged (from the metadata we sent) is also accepted. It only ever selects
+            // between totals recomputed here from the DB price; a forged one cannot lower the
+            // charge below the web price, which is what a non-USSD sale costs anyway.
+            const feeCandidates = [metadata.channel === 'ussd' ? await readUssdFeePercent(db) : 0]
+            const chargedPercent = Number(metadata.ussd_fee_percent)
+            if (metadata.channel === 'ussd' && Number.isFinite(chargedPercent) && chargedPercent >= 0 && chargedPercent <= 10) feeCandidates.push(chargedPercent)
+            const totals = feeCandidates.map(p => shopDataTotal(dbSellingPrice, paystackFeePercent, p).totalPesewas)
+            expectedTotalPesewas = totals.find(t => Math.abs(paidAmountPesewas - t) <= 5) ?? totals[0]
 
             verifiedSellingPrice = dbSellingPrice
             adminCostAtTime = parseFloat(pkg?.cost_price) || 0
@@ -471,7 +488,8 @@ export async function processShopOrder(
                 parent_shop_id: verifiedParentShopId,
                 parent_profit: verifiedParentProfit,
                 paystack_reference: reference,
-                status: 'pending'
+                status: 'pending',
+                ...(metadata.channel === 'ussd' ? { source: 'ussd' } : {}),
             }
 
             const { data: newOrder, error: createError } = await db
@@ -524,6 +542,7 @@ export async function processShopOrder(
                 role: ownerRole,
                 shopName: shopProfile?.shop_name || slug,
                 shopOrderId: orderId!,
+                source: metadata.channel === 'ussd' ? 'ussd' : undefined,
             })
 
             // Mirror airtime orders to the primary airtime_orders ledger

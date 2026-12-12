@@ -26,6 +26,15 @@ export interface ShopCheckoutInput {
     portedConfirmed?: boolean
 }
 
+/**
+ * Passed by server code only, never read from a request body: the web routes hand their raw body
+ * to computeShopCheckout, so a flag on the body could be set by any caller.
+ */
+export interface ShopCheckoutOptions {
+    /** 'ussd' adds the admin's USSD fee to a data sale. */
+    channel?: 'ussd'
+}
+
 export interface ShopCheckoutResult {
     ok: true
     shop: any
@@ -69,6 +78,44 @@ export function sanitizeForPaystack(text: string): string {
     return text.replace(/[\u{10000}-\u{10FFFF}]/gu, '').trim()
 }
 
+/** The admin's USSD fee percent (0 when unset or invalid). Always read from the DB, never from a request. */
+export async function readUssdFeePercent(db: any): Promise<number> {
+    const { data } = await db.from('admin_settings').select('value').eq('key', 'ussd_fee_percent').maybeSingle()
+    const n = Number(data?.value ?? 0)
+    return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+/**
+ * What a buyer pays for one data bundle: the shop's price plus the Paystack fee, plus the USSD fee
+ * on a USSD sale. Checkout, the order processor and the USSD bundle list all use this, so what the
+ * caller sees, what is charged and what is verified can never differ.
+ */
+export function shopDataTotal(sellingPrice: number, paystackPercent: number, ussdPercent = 0) {
+    const paystackFee = Math.round(sellingPrice * (paystackPercent / 100) * 100) / 100
+    const ussdFee = Math.round(sellingPrice * (ussdPercent / 100) * 100) / 100
+    return { paystackFee, ussdFee, totalPesewas: Math.round((sellingPrice + paystackFee + ussdFee) * 100) }
+}
+
+/** The shop's Paystack fee percent (same resolution as checkout) and, for USSD, the admin USSD fee. */
+export async function resolveShopDataFees(db: any, shopId: string, includeUssd: boolean) {
+    const { data: shop } = await db
+        .from('shop_profiles')
+        .select('paystack_fee_percent, owner:users!shop_profiles_owner_id_fkey(role)')
+        .eq('id', shopId)
+        .maybeSingle()
+    const ownerRole = shop?.owner?.role || 'customer'
+    const { data: rows } = await db
+        .from('shop_global_settings')
+        .select('key, value')
+        .in('key', roleFeeSettingKeys(ownerRole, 'shop_paystack_fee_percent'))
+    const map: Record<string, string> = {}
+    for (const row of (rows || [])) map[row.key] = row.value
+    return {
+        paystackPercent: resolveRoleFeeSetting(map, ownerRole, 'shop_paystack_fee_percent', 1.95, shop?.paystack_fee_percent),
+        ussdPercent: includeUssd ? await readUssdFeePercent(db) : 0,
+    }
+}
+
 /**
  * White-labelled synthetic email for guests who supply no email (or an invalid one).
  * Format: <phone>-<5 random letters>@gmail.com. We use gmail.com because it has real MX
@@ -89,7 +136,7 @@ export function buildGuestEmail(phone: string): string {
  * Validate + price a shop checkout. `db` is a service-role server client.
  * Does NOT call Paystack and does NOT create any DB rows — pure computation.
  */
-export async function computeShopCheckout(db: any, body: ShopCheckoutInput): Promise<ShopCheckoutResult | ShopCheckoutError> {
+export async function computeShopCheckout(db: any, body: ShopCheckoutInput, options: ShopCheckoutOptions = {}): Promise<ShopCheckoutResult | ShopCheckoutError> {
     const {
         shopSlug, packageId, guestPhone, guestEmail, orderType, network, amount, useExactAmount, bundlePreference,
     } = body
@@ -323,12 +370,17 @@ export async function computeShopCheckout(db: any, body: ShopCheckoutInput): Pro
             paystackFeeMap, ownerRole, 'shop_paystack_fee_percent', 1.95, shop.paystack_fee_percent
         )
 
-        const paystackFee = Math.round(sellingPrice * (paystackFeePercent / 100) * 100) / 100
-        totalAmount = Math.round((sellingPrice + paystackFee) * 100)
+        const ussdPercent = options.channel === 'ussd' ? await readUssdFeePercent(db) : 0
+        const totals = shopDataTotal(sellingPrice, paystackFeePercent, ussdPercent)
+        const paystackFee = totals.paystackFee
+        totalAmount = totals.totalPesewas
         pkgNetwork = pkg.network; pkgSize = pkg.size
         metadataPayload = {
             order_type: 'data', package_id: packageId, network: pkg.network, package_size: pkg.size,
             selling_price: sellingPrice, cost_price: costPrice, profit, paystack_fee: paystackFee,
+            // The percent that was charged, so a fee change between the prompt and the webhook
+            // does not strand a paid order. The processor still recomputes from the DB price.
+            ...(options.channel === 'ussd' ? { ussd_fee: totals.ussdFee, ussd_fee_percent: ussdPercent } : {}),
             // Sub-agent attribution (null for normal shops) — the processor re-verifies
             // ALL splits from the DB; these are display/trace hints, never trusted.
             recruiter_id: subRecruiterId, recruiter_earns: subRecruiterEarns,
