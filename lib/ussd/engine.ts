@@ -3,7 +3,7 @@
  * whole flow can be run in a test (scripts/test-ussd-flow.ts).
  *
  * Steps: [resume] -> [code] -> home -> network -> bundles -> who -> [phone] -> confirm
- *        -> [pay -> pin]
+ *        -> [pay]
  */
 import { DATA_NETWORKS } from '@/lib/network-stock'
 import { checkRecipientNetwork, validateGhanaianPhone } from '@/lib/phone-validation'
@@ -11,7 +11,7 @@ import { TEXT, amountLabel, networkLabel, shopLabel, sizeLabel } from './labels'
 
 export const PAGE_SIZE = 5
 
-export type Step = 'resume' | 'code' | 'home' | 'network' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay' | 'pin'
+export type Step = 'resume' | 'code' | 'home' | 'network' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay'
 
 export interface ShopRef { id: string; slug: string; name: string }
 export interface Bundle { id: string; size: string; price: number }
@@ -36,7 +36,7 @@ export interface UssdState {
 
 export interface Quote { size: string; total: number }
 /** `total` is what this account's wallet would be charged. */
-export interface Wallet { balance: number; hasPin: boolean; total: number }
+export interface Wallet { balance: number; total: number }
 export type Purchase = { packageId: string; network: string; recipient: string; total: number; shop?: ShopRef }
 
 export interface UssdServices {
@@ -50,7 +50,6 @@ export interface UssdServices {
     isBlacklisted(phone: string): Promise<boolean>
     /** The dialler's wallet for this package, or null when no account of theirs can pay here. */
     wallet(msisdn: string, packageId: string): Promise<Wallet | null>
-    checkPin(msisdn: string, pin: string): Promise<'ok' | 'wrong' | 'locked'>
     payMomo(msisdn: string, purchase: Purchase): Promise<{ ok: boolean; message?: string }>
     payWallet(msisdn: string, purchase: Purchase): Promise<{ ok: boolean; message?: string }>
     /** True for the first caller only: one session can submit one payment. */
@@ -131,7 +130,6 @@ async function redraw(msisdn: string, state: UssdState, services: UssdServices):
         // A resumed payment goes back to confirm with a fresh price, never straight to payment.
         case 'confirm':
         case 'pay':
-        case 'pin':
             return quoteAndConfirm(msisdn, state, state.recipient!, services)
         default: return homeScreen(state.shop)
     }
@@ -272,19 +270,9 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             const wallet = state.shop ? null : await services.wallet(msisdn, state.packageId!)
             if (!wallet) return done(TEXT.error)
             if (choice !== '2') return payScreen(state, wallet, TEXT.invalid)
-            if (!wallet.hasPin) return payScreen(state, wallet, TEXT.noPin)
             if (wallet.balance < wallet.total) return payScreen(state, wallet, TEXT.lowBalance)
-            return ask(TEXT.enterPin(wallet.total), { ...state, step: 'pin', walletTotal: wallet.total })
-        }
-
-        case 'pin': {
-            if (choice === '0') return done(TEXT.cancelled)
-            if (state.shop || !state.walletTotal) return done(TEXT.error)
-            if (!/^\d{4}$/.test(choice)) return ask(TEXT.wrongPin, state)
-            const result = await services.checkPin(msisdn, choice)
-            if (result === 'locked') return done(TEXT.pinLocked)
-            if (result === 'wrong') return ask(TEXT.wrongPin, state)
-            return submit(msisdn, state, services, 'wallet')
+            // The server re-prices and re-checks the balance when it takes the money.
+            return submit(msisdn, { ...state, walletTotal: wallet.total }, services, 'wallet')
         }
 
         default:

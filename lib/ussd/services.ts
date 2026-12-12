@@ -8,7 +8,8 @@
  * SECURITY: signup phone numbers are unverified, so a matching number does NOT prove who is
  * dialling. A MoMo sale takes that account's price (never above the public one, see
  * pickMomoPrice) but is never linked to the account. Only wallet payment, behind the member's
- * PIN, uses the account itself.
+ * wallet payment (Capozy Wallet), which the owner chose to allow without a PIN, uses the account
+ * itself. payWallet re-prices and the debit RPC checks the balance, so the screen is not trusted.
  */
 import { randomBytes } from 'crypto'
 import { waitUntil } from '@vercel/functions'
@@ -28,7 +29,6 @@ import { triggerFulfillment } from '@/lib/fulfillment-trigger'
 import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack } from '@/lib/shop-checkout'
 import { resolveMomoWallet } from '@/lib/momo-wallet'
 import { TEXT } from './labels'
-import { verifyPin } from './pin'
 import { pickMomoPrice, type RolePrice } from './pricing'
 import type { Purchase, ShopRef, UssdServices } from './engine'
 
@@ -258,19 +258,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             if (!price) return null
             const { data: wallet } = await db.from('wallets').select('balance').eq('user_id', user.id).maybeSingle()
             if (!wallet) return null
-            const { data: pin } = await db.from('ussd_wallet_pins').select('user_id').eq('user_id', user.id).maybeSingle()
-            return { balance: Number(wallet.balance), hasPin: !!pin, total: await withFee(price.base) }
-        },
-
-        async checkPin(msisdn, pin) {
-            const user = await member(msisdn)
-            if (!user) return 'locked'
-            const { data: hash, error } = await db.rpc('take_ussd_pin_attempt', { p_user_id: user.id })
-            if (error) throw new Error(`USSD PIN check failed: ${error.message}`)
-            if (!hash) return 'locked'
-            if (!verifyPin(pin, hash)) return 'wrong'
-            await db.from('ussd_wallet_pins').update({ failed_attempts: 0 }).eq('user_id', user.id)
-            return 'ok'
+            return { balance: Number(wallet.balance), total: await withFee(price.base) }
         },
 
         async claimSubmit() {

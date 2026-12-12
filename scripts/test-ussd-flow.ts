@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict'
 import { advance, start, type Purchase, type UssdServices, type UssdState, type Reply } from '../lib/ussd/engine'
 import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
-import { hashPin, isWeakPin, verifyPin } from '../lib/ussd/pin'
 import { pickMomoPrice } from '../lib/ussd/pricing'
 import { TEXT, networkLabel, shopLabel, sizeLabel } from '../lib/ussd/labels'
 import { DATA_NETWORKS } from '../lib/network-stock'
@@ -27,7 +26,6 @@ function fakes(over: Partial<UssdServices> = {}) {
         quote: async (_m, id) => ({ size: bundles.find(b => b.id === id)!.size, total: bundles.find(b => b.id === id)!.price }),
         isBlacklisted: async () => false,
         wallet: async () => null,
-        checkPin: async (_m, pin) => (pin === '2580' ? 'ok' : 'wrong'),
         payMomo: async (_m, purchase) => { paid.push({ method: 'momo', purchase }); return { ok: true } },
         payWallet: async (_m, purchase) => { paid.push({ method: 'wallet', purchase }); return { ok: true } },
         claimSubmit: async () => (claimed ? false : (claimed = true)),
@@ -79,15 +77,15 @@ async function main() {
         assert.equal(again.state!.total, 9)
         assert.equal(paid.length, 0)
     }
-    // Wallet needs the right PIN, and one session pays once.
+    // A member pays from the Capozy Wallet with no PIN, and one session pays once.
     {
-        const { services, paid } = fakes({ wallet: async () => ({ balance: 100, hasPin: true, total: 4 }) })
-        const pin = await press(services, await start(ME, services), '1', '1', '1', '1', '1', '2')
-        assert.equal(pin.state!.step, 'pin')
-        const wrong = await press(services, pin, '1111')
-        assert.equal(paid.length, 0)
-        await press(services, wrong, '2580')
-        await press(services, wrong, '2580') // replayed key press
+        const { services, paid } = fakes({ wallet: async () => ({ balance: 100, total: 4 }) })
+        const pay = await press(services, await start(ME, services), '1', '1', '1', '1', '1')
+        assert.match(pay.message, /Capozy Wallet/)
+        assert.doesNotMatch(pay.message, /PIN/i)
+        const end = await press(services, pay, '2')
+        assert.equal(end.end, true)
+        await assert.doesNotReject(advance(ME, pay.state as UssdState, '2', services)) // replayed key press
         // The wallet pays the member price; MoMo would have paid the guest price.
         assert.deepEqual(paid.map(p => [p.method, p.purchase.total]), [['wallet', 4]])
     }
@@ -100,16 +98,16 @@ async function main() {
         assert.equal((await press(services, confirm, '1')).end, true)
         assert.equal(paid.length, 0)
     }
-    // No PIN set, or too little balance: no wallet debit.
-    for (const wallet of [{ balance: 100, hasPin: false, total: 4 }, { balance: 1, hasPin: true, total: 4 }]) {
-        const { services, paid } = fakes({ wallet: async () => wallet })
+    // Too little balance: no wallet debit.
+    {
+        const { services, paid } = fakes({ wallet: async () => ({ balance: 1, total: 4 }) })
         const reply = await press(services, await start(ME, services), '1', '1', '1', '1', '1', '2')
         assert.equal(reply.state!.step, 'pay')
         assert.equal(paid.length, 0)
     }
     // A shop sale never offers the wallet.
     {
-        const { services, paid } = fakes({ wallet: async () => ({ balance: 100, hasPin: true, total: 4 }) })
+        const { services, paid } = fakes({ wallet: async () => ({ balance: 100, total: 4 }) })
         const end = await press(services, await start(ME, services, { shopCode: 'AB12' }), '1', '1', '1', '1', '1')
         assert.equal(end.end, true)
         assert.equal(paid[0].method, 'momo')
@@ -131,7 +129,7 @@ async function main() {
     // Resuming a payment screen returns to confirm and charges nothing by itself.
     {
         const { services, paid } = fakes()
-        const saved: UssdState = { step: 'pin', network: 'MTN', packageId: 'p1', recipient: ME, total: 5, size: '1GB' }
+        const saved: UssdState = { step: 'pay', network: 'MTN', packageId: 'p1', recipient: ME, total: 5, size: '1GB' }
         const reply = await press(services, await start(ME, services, { saved }), '1')
         assert.equal(reply.state!.step, 'confirm')
         assert.equal(paid.length, 0)
@@ -178,10 +176,6 @@ async function main() {
     assert.equal(isValidUssdSecret('b'.repeat(32), secret), false)
     assert.equal(isValidUssdSecret('', ''), false)
     assert.equal(isValidUssdSecret('short', 'short'), false)
-
-    assert.equal(verifyPin('2580', hashPin('2580')), true)
-    assert.equal(verifyPin('2581', hashPin('2580')), false)
-    assert.deepEqual(['1111', '1234', '4321', '2580'].map(isWeakPin), [true, true, true, false])
 
     console.log('USSD flow: all checks passed')
 }
