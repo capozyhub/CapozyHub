@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { ClayButton, Notice, TextField } from '@/components/auth/fields'
 import { Switch } from '@/components/ui/switch'
-import { MENU_NETWORKS, PRODUCTS, SHARED, type Audience, type Product } from '@/lib/ussd/menu-labels'
+import { MENU_NETWORKS, PRODUCT_NETWORKS, PRODUCTS, SHARED, type Audience, type Product } from '@/lib/ussd/menu-labels'
 
 export interface MenuNamesData {
     share: boolean
@@ -32,7 +32,7 @@ export function MenuNames({ data, saving, onSave }: {
         const v: Record<string, string> = {}
         for (const p of PRODUCTS) {
             v[key(p, '')] = saved.get(key(p, '')) ?? data.defaults.products[p]
-            for (const n of MENU_NETWORKS) v[key(p, n)] = saved.get(key(p, n)) ?? sharedName(n)
+            for (const n of PRODUCT_NETWORKS[p]) v[key(p, n)] = saved.get(key(p, n)) ?? sharedName(n)
         }
         for (const n of MENU_NETWORKS) v[key(SHARED, n)] = sharedName(n)
         return v
@@ -69,7 +69,7 @@ export function MenuNames({ data, saving, onSave }: {
         for (const p of PRODUCTS) add(p, '', data.defaults.products[p])
         for (const n of MENU_NETWORKS) add(SHARED, n, data.defaults.networks[n])
         // Per-product names are kept even while sharing is on, so switching it off brings them back.
-        for (const p of PRODUCTS) for (const n of MENU_NETWORKS) add(p, n, values[key(SHARED, n)]?.trim() || data.defaults.networks[n])
+        for (const p of PRODUCTS) for (const n of PRODUCT_NETWORKS[p]) add(p, n, values[key(SHARED, n)]?.trim() || data.defaults.networks[n])
         return onSave({ share, hidden, rows })
     }
 
@@ -138,7 +138,8 @@ export function MenuNames({ data, saving, onSave }: {
                         </div>
                         <h3 className="font-semibold">Network names for {PRODUCT_TITLE[open]}</h3>
                         <div className="grid gap-4 sm:grid-cols-2">
-                            {MENU_NETWORKS.map(n => field(`net-${open}-${n}`, n, key(open, n), data.limits.network))}
+                            {PRODUCT_NETWORKS[open].length === 0 && <p className="text-sm text-muted-foreground">This product has no network screen, so there is nothing to name here.</p>}
+                            {PRODUCT_NETWORKS[open].map(n => field(`net-${open}-${n}`, n, key(open, n), data.limits.network))}
                         </div>
                     </div>
                 )}

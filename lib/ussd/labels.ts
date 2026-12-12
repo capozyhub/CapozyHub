@@ -6,7 +6,7 @@
  * Internal names (database, website, suppliers) are untouched.
  */
 import { BRAND } from '@/lib/brand'
-import { PRODUCTS, MENU_NETWORKS, NETWORK_MAX, PRODUCT_MAX, SCREEN_BUDGET, SHOP_NAME_MAX, DEFAULT_MENU_LABELS, networkName, productName, type MenuLabels } from './menu-labels'
+import { PRODUCTS, PRODUCT_NETWORKS, NETWORK_MAX, PRODUCT_MAX, SCREEN_BUDGET, SHOP_NAME_MAX, DEFAULT_MENU_LABELS, networkName, productName, type MenuLabels } from './menu-labels'
 
 /** A package size: "5GB" -> "5Gg", "86mb+83.24 minutes" -> "86Mg+83.24 mins". */
 export const sizeLabel = (size: string) =>
@@ -44,7 +44,9 @@ export function menuLabelsProblem(labels: MenuLabels, budget: number = SCREEN_BU
     const home = [ 'x'.repeat(SHOP_NAME_MAX), ...products.map((n, i) => `${i + 1}. ${n}`), TEXT.exit ].join('\n')
     if (home.length > budget) return `The first screen would be ${home.length - budget} characters too long. Shorten the product names.`
     for (const product of PRODUCTS) {
-        const names = MENU_NETWORKS.map(n => networkName(labels, product, n))
+        // Products without a network screen (results, registration) have nothing to check.
+        if (PRODUCT_NETWORKS[product].length === 0) continue
+        const names = PRODUCT_NETWORKS[product].map(n => networkName(labels, product, n))
         if (dup(names)) return `Two networks under ${productName(labels, product)} have the same name.`
         const screen = [TEXT.chooseNetwork, ...names.map((n, i) => `${i + 1}. ${n}`), TEXT.back].join('\n')
         if (screen.length > budget) return `The network screen under ${productName(labels, product)} would be ${screen.length - budget} characters too long. Shorten the network names.`

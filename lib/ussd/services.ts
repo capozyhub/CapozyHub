@@ -29,6 +29,7 @@ import { triggerFulfillment } from '@/lib/fulfillment-trigger'
 import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack, resolveShopDataFees, shopDataTotal } from '@/lib/shop-checkout'
 import { resolveMomoWallet } from '@/lib/momo-wallet'
 import { TEXT } from './labels'
+import { storefrontGateOn } from './gate'
 import { rowsToMenuLabels, type MenuLabels } from './menu-labels'
 import { pickMomoPrice, type RolePrice } from './pricing'
 import type { Purchase, ShopRef, UssdServices } from './engine'
@@ -205,18 +206,20 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
     return {
         async settings() {
             const s = await allSettings()
-            return { enabled: String(s.ussd_enabled) === 'true', shopCodeRequired: String(s.ussd_storefront_mode) === 'true', labels: await menuLabels() }
+            return { enabled: String(s.ussd_enabled) === 'true', shopCodeRequired: storefrontGateOn(s.ussd_storefront_mode), labels: await menuLabels() }
         },
 
         async isMember(msisdn) {
             return (await member(msisdn)) !== null
         },
 
-        async findShop(code) {
+        async findShop(code, msisdn) {
             const clean = code.trim().toUpperCase()
             if (!/^[A-Z0-9]{3,10}$/.test(clean)) return null
-            // Codes are short, so guessing them is limited per session.
+            // Codes are short, so guessing them is limited per session AND per number: a new
+            // session costs nothing, so the session limit alone would not stop a guesser.
             if (!(await limitDistributed('ussd-shop-code', sessionId, 5, 300)).allowed) return null
+            if (!(await limitDistributed('ussd-shop-code-msisdn', msisdn, 15, 1800)).allowed) return null
             const { data } = await db
                 .from('shop_profiles')
                 .select('id, shop_slug, shop_name')
@@ -226,6 +229,18 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 .eq('approval_status', 'approved')
                 .maybeSingle()
             return data ? { id: data.id, slug: data.shop_slug, name: String(data.shop_name) } : null
+        },
+
+        async shopOpen(shop) {
+            const { data } = await db
+                .from('shop_profiles')
+                .select('id')
+                .eq('id', shop.id)
+                .eq('ussd_active', true)
+                .eq('is_active', true)
+                .eq('approval_status', 'approved')
+                .maybeSingle()
+            return !!data
         },
 
         async listBundles(msisdn, network, shop) {

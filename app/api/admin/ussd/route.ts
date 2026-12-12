@@ -4,7 +4,7 @@ import { validateAdminAccess } from '@/lib/auth-utils'
 import { createServerClient } from '@/lib/supabase'
 import { menuLabelsProblem } from '@/lib/ussd/labels'
 import {
-    DEFAULT_NETWORK_LABELS, DEFAULT_PRODUCT_LABELS, MENU_NETWORKS, NETWORK_MAX, PRODUCTS, PRODUCT_MAX, SHARED,
+    DEFAULT_NETWORK_LABELS, DEFAULT_PRODUCT_LABELS, MENU_NETWORKS, NETWORK_MAX, PRODUCT_NETWORKS, PRODUCTS, PRODUCT_MAX, SHARED,
     cleanName, nameProblem, parseHidden, rowsToMenuLabels, serializeHidden,
 } from '@/lib/ussd/menu-labels'
 
@@ -105,7 +105,8 @@ function checkMenuNames(input: { share: boolean; rows: Array<{ scope: string; ne
         if (!label) continue // empty means "use the default"
         const isProduct = row.network === ''
         const validScope = isProduct ? (PRODUCTS as readonly string[]).includes(row.scope) : row.scope === SHARED || (PRODUCTS as readonly string[]).includes(row.scope)
-        if (!validScope || (!isProduct && !MENU_NETWORKS.includes(row.network))) return { error: 'Unknown menu entry' }
+        const networksHere = row.scope === SHARED ? MENU_NETWORKS : PRODUCT_NETWORKS[row.scope as keyof typeof PRODUCT_NETWORKS] ?? []
+        if (!validScope || (!isProduct && !networksHere.includes(row.network))) return { error: 'Unknown menu entry' }
         const key = `${row.scope}|${row.network}`
         if (seen.has(key)) return { error: 'The same entry was sent twice' }
         seen.add(key)

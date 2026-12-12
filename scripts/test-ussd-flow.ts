@@ -6,8 +6,9 @@ import assert from 'node:assert/strict'
 import { advance, start, type Purchase, type UssdServices, type UssdState, type Reply } from '../lib/ussd/engine'
 import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
 import { pickMomoPrice } from '../lib/ussd/pricing'
+import { storefrontGateOn } from '../lib/ussd/gate'
 import { TEXT, menuLabelsProblem, shopLabel, sizeLabel } from '../lib/ussd/labels'
-import { DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, PRODUCTS, nameProblem, networkName, parseHidden, productName, rowsToMenuLabels, serializeHidden } from '../lib/ussd/menu-labels'
+import { DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, PRODUCT_NETWORKS, PRODUCTS, nameProblem, networkName, parseHidden, productName, rowsToMenuLabels, serializeHidden } from '../lib/ussd/menu-labels'
 import { DATA_NETWORKS } from '../lib/network-stock'
 
 /** Words Uzo does not permit on screen. */
@@ -22,6 +23,7 @@ function fakes(over: Partial<UssdServices> = {}) {
     const services: UssdServices = {
         settings: async () => ({ enabled: true, shopCodeRequired: false, labels: DEFAULT_MENU_LABELS }),
         isMember: async () => false,
+        shopOpen: async () => true,
         findShop: async code => (code === 'AB12' ? { id: 's1', slug: 'shop', name: 'Ama Shop' } : null),
         listBundles: async () => bundles,
         quote: async (_m, id) => ({ size: bundles.find(b => b.id === id)!.size, total: bundles.find(b => b.id === id)!.price }),
@@ -139,7 +141,24 @@ async function main() {
         const { services } = fakes({ settings: async () => ({ enabled: false, shopCodeRequired: false, labels: DEFAULT_MENU_LABELS }) })
         assert.equal((await start(ME, services)).end, true)
     }
-    // Resuming a payment screen returns to confirm and charges nothing by itself.
+    // The gate is on unless explicitly off: a missing setting must not open the menu to guests.
+    assert.deepEqual([undefined, null, '', 'true', true, 'false'].map(storefrontGateOn), [true, true, true, true, true, false])
+    // A member skips the shop code; a guest cannot get past the gate at any step, even mid-session.
+    {
+        const gated = { settings: async () => ({ enabled: true, shopCodeRequired: true, labels: DEFAULT_MENU_LABELS }) }
+        const member = fakes({ ...gated, isMember: async () => true })
+        assert.equal((await start(ME, member.services)).state!.step, 'home')
+        const guest = fakes(gated)
+        const stolen: UssdState = { step: 'bundles', network: 'MTN', page: 0, options: { '1': 'p1' } }
+        assert.equal((await advance(ME, stolen, '1', guest.services)).state!.step, 'code')
+        // A saved session of a shop that has since closed is not resumed.
+        const closed = fakes({ ...gated, shopOpen: async () => false })
+        const saved: UssdState = { step: 'bundles', shop: { id: 's1', slug: 'shop', name: 'Ama Shop' }, network: 'MTN', page: 0 }
+        const resume = await start(ME, closed.services, { saved })
+        const back = await advance(ME, resume.state as UssdState, '1', closed.services)
+        assert.equal(back.state!.step, 'code')
+        assert.equal(closed.paid.length, 0)
+    }    // Resuming a payment screen returns to confirm and charges nothing by itself.
     {
         const { services, paid } = fakes()
         const saved: UssdState = { step: 'pay', network: 'MTN', packageId: 'p1', recipient: ME, total: 5, size: '1GB' }
@@ -169,6 +188,10 @@ async function main() {
     // Admin menu names: defaults, shared names, limits and screen fit.
     {
         assert.equal(productName(DEFAULT_MENU_LABELS, 'data'), 'Buy a package')
+        // Airtime has MTN, Telecel and one AT. It never lists iShare or BigTime.
+        assert.deepEqual([...PRODUCT_NETWORKS.airtime], ['MTN', 'Telecel', 'AT'])
+        assert.deepEqual([...PRODUCT_NETWORKS.data], ['MTN', 'Telecel', 'AT-iShare', 'AT-BigTime'])
+        assert.deepEqual(PRODUCT_NETWORKS.airtime.map(n => networkName(DEFAULT_MENU_LABELS, 'airtime', n)), ['Yello', 'Red', 'AT'])
         const custom = rowsToMenuLabels(true, [
             { scope: 'data', network: '', label: 'Get a pack' },
             { scope: 'shared', network: 'MTN', label: 'Gold' },

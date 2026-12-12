@@ -53,7 +53,9 @@ export interface UssdServices {
     /** The master switch, the guest storefront switch, and the names the admin gave the menus. */
     settings(): Promise<{ enabled: boolean; shopCodeRequired: boolean; labels: MenuLabels }>
     isMember(msisdn: string): Promise<boolean>
-    findShop(code: string): Promise<ShopRef | null>
+    findShop(code: string, msisdn: string): Promise<ShopRef | null>
+    /** Whether a shop is still approved, active and open on USSD (it may have closed since a session began). */
+    shopOpen(shop: ShopRef): Promise<boolean>
     listBundles(msisdn: string, network: string, shop?: ShopRef): Promise<Bundle[]>
     /** The server's price for exactly this purchase, or null when it cannot be sold. */
     quote(msisdn: string, packageId: string, recipient: string, shop?: ShopRef): Promise<Quote | null>
@@ -205,7 +207,7 @@ export async function start(
     if (!enabled) return done(TEXT.unavailable)
 
     if (opts.shopCode) {
-        const shop = await services.findShop(opts.shopCode)
+        const shop = await services.findShop(opts.shopCode, msisdn)
         return shop ? homeScreen(labels, shop) : ask(TEXT.badShopCode, { step: 'code' })
     }
     if (opts.saved) return ask(TEXT.resume, { step: 'resume', saved: opts.saved })
@@ -237,6 +239,8 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             if (choice !== '1' || !state.saved) return ask(lines(TEXT.invalid, TEXT.resume), state)
             const saved = state.saved
             if (!saved.shop && shopCodeRequired && !(await services.isMember(msisdn))) return start(msisdn, services)
+            // A saved shop session is only resumed while the shop is still open.
+            if (saved.shop && !(await services.shopOpen(saved.shop))) return start(msisdn, services)
             // The product may have been switched off since the session was interrupted.
             if (PRODUCT_STEPS.includes(saved.step) && dataIsOff(labels, saved.shop)) return homeScreen(labels, saved.shop, TEXT.nothingHere)
             return redraw(msisdn, saved, services, labels)
@@ -244,7 +248,7 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
 
         case 'code': {
             if (choice === '0') return done(TEXT.goodbye)
-            const shop = await services.findShop(choice)
+            const shop = await services.findShop(choice, msisdn)
             return shop ? homeScreen(labels, shop) : ask(TEXT.badShopCode, state)
         }
 

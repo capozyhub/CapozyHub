@@ -13,7 +13,19 @@ export type Product = (typeof PRODUCTS)[number]
 export const SHARED = 'shared'
 export type Scope = Product | typeof SHARED
 
-export const MENU_NETWORKS: readonly string[] = DATA_NETWORKS
+/**
+ * Which networks each product offers. Airtime has MTN, Telecel and a single AT: no iShare or
+ * BigTime. Results cards and registration have no network screen.
+ */
+export const PRODUCT_NETWORKS: Record<Product, readonly string[]> = {
+    data: DATA_NETWORKS,
+    airtime: ['MTN', 'Telecel', 'AT'],
+    results: [],
+    afa: [],
+}
+
+/** Every network any product names (the shared list). */
+export const MENU_NETWORKS: readonly string[] = [...new Set(Object.values(PRODUCT_NETWORKS).flat())]
 
 export const PRODUCT_MAX = 16
 export const NETWORK_MAX = 10
@@ -34,6 +46,7 @@ export const DEFAULT_NETWORK_LABELS: Record<string, string> = {
     'Telecel': 'Red',
     'AT-iShare': 'ATShare',
     'AT-BigTime': 'ATBigTym',
+    'AT': 'AT',
 }
 
 /** Words Uzo does not permit on screen. Also checked on every saved name. */
