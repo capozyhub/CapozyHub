@@ -41,7 +41,7 @@ export function menuLabelsProblem(labels: MenuLabels, budget: number = SCREEN_BU
     const dup = (names: string[]) => new Set(names.map(n => n.toLowerCase())).size !== names.length
     const products = PRODUCTS.map(p => productName(labels, p))
     if (dup(products)) return 'Two products have the same name.'
-    const home = [ 'x'.repeat(SHOP_NAME_MAX), ...products.map((n, i) => `${i + 1}. ${n}`), TEXT.exit ].join('\n')
+    const home = [ 'x'.repeat(SHOP_NAME_MAX), ...products.map((n, i) => `${i + 1}. ${n}`), `${products.length + 1}. ${TEXT.enterCodeOption}`, TEXT.exit ].join('\n')
     if (home.length > budget) return `The first screen would be ${home.length - budget} characters too long. Shorten the product names.`
     for (const product of PRODUCTS) {
         // Products without a network screen (results, registration) have nothing to check.
@@ -90,7 +90,14 @@ export const TEXT = {
     payCancel: '0. Cancel',
     lowBalance: `Your ${BRAND.walletName} balance is too low.`,
     cancelled: 'Request cancelled.',
-    momoSent: 'Approve the payment prompt that appears on your phone shortly.',
+    momoSent: 'Approve the payment prompt that appears on your phone shortly. If you get a code instead, dial again and choose Enter code.',
+    /** Shown on the home screen while the number has a payment waiting for its code. */
+    enterCodeOption: 'Enter code',
+    enterShopCodeOrCode: 'Enter shop code, or 1 to enter a code you were sent:\n0. Exit',
+    enterOtp: 'Enter the code sent to you:\n0. Back',
+    wrongOtp: 'Wrong code. Enter it again:\n0. Back',
+    otpLocked: 'Too many wrong codes. Please buy again.',
+    otpExpired: 'This code has expired. Please buy again.',
     walletPaid: `Paid from your ${BRAND.walletName}. Your request is being processed.`,
     alreadyDone: 'This request was already submitted.',
 } as const

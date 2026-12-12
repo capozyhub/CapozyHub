@@ -34,6 +34,10 @@ import { rowsToMenuLabels, type MenuLabels } from './menu-labels'
 import { pickMomoPrice, type RolePrice } from './pricing'
 import type { Purchase, ShopRef, UssdServices } from './engine'
 
+/** How long a charge waits for its code, and how many wrong codes are allowed. */
+const OTP_WINDOW_MINUTES = 15
+const OTP_MAX_ATTEMPTS = 3
+
 const money = (n: number) => Math.round(n * 100) / 100
 const newToken = () => randomBytes(8).toString('hex')
 
@@ -188,8 +192,17 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 })
                 const data = await res.json()
                 const status = data?.data?.status
-                if (!data?.status || !['pay_offline', 'pending', 'success'].includes(status)) {
-                    // send_otp / send_pin and friends cannot be answered once the session is closed,
+                if (data?.status && status === 'send_otp') {
+                    // A first-time payer: Paystack texts them a code. The session is closed, so the
+                    // charge waits here, with its order still open, until they dial again and type it.
+                    const { error } = await db.from('ussd_otp_charges').insert({
+                        reference, mobile: msisdn, expires_at: new Date(Date.now() + OTP_WINDOW_MINUTES * 60_000).toISOString(),
+                    })
+                    if (error) console.error(`[USSD] charge ${reference} needs a code but it could not be saved: ${error.message}`)
+                    // Housekeeping: rows are useless a day after they expire.
+                    await db.from('ussd_otp_charges').delete().lt('expires_at', new Date(Date.now() - 24 * 3600_000).toISOString())
+                } else if (!data?.status || !['pay_offline', 'pending', 'success'].includes(status)) {
+                    // send_pin and friends cannot be answered once the session is closed,
                     // and nobody can be told on screen. Log it plainly and close the pending row so
                     // it does not sit open for two hours.
                     console.error(`[USSD] charge ${reference} could not start (${status ?? data?.message ?? 'unknown'}); the caller was not prompted`)
@@ -313,6 +326,66 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             const { data: wallet } = await db.from('wallets').select('balance').eq('user_id', user.id).maybeSingle()
             if (!wallet) return null
             return { balance: Number(wallet.balance), total: await withFee(price.base) }
+        },
+
+        async hasPendingOtp(msisdn) {
+            const { data, error } = await db
+                .from('ussd_otp_charges')
+                .select('reference')
+                .eq('mobile', msisdn)
+                .eq('used', false)
+                .lt('attempts', OTP_MAX_ATTEMPTS)
+                .gt('expires_at', new Date().toISOString())
+                .limit(1)
+            // A failed read hides the option rather than failing the whole menu.
+            if (error) { console.error('[USSD] could not look up a waiting code:', error.message); return false }
+            return (data?.length ?? 0) > 0
+        },
+
+        async submitOtp(msisdn, otp) {
+            if (!(await limitDistributed('ussd-otp', msisdn, 8, 900)).allowed) return 'locked'
+            // The newest open charge for this number only.
+            const { data: open } = await db
+                .from('ussd_otp_charges')
+                .select('reference')
+                .eq('mobile', msisdn)
+                .eq('used', false)
+                .lt('attempts', OTP_MAX_ATTEMPTS)
+                .gt('expires_at', new Date().toISOString())
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle()
+            if (!open) return 'expired'
+            // Spend an attempt BEFORE asking Paystack, in one statement, so parallel guesses
+            // cannot get more than OTP_MAX_ATTEMPTS tries between them.
+            const { data: taken, error: takeError } = await db.rpc('take_ussd_otp_attempt', { p_reference: open.reference, p_mobile: msisdn, p_max: OTP_MAX_ATTEMPTS })
+            if (takeError) throw new Error(`USSD code attempt failed: ${takeError.message}`)
+            if (!taken) return 'locked'
+
+            // Never log the code or Paystack's reply: only whether it worked.
+            // If Paystack cannot be reached the payer did nothing wrong: give the attempt back.
+            const giveBack = () => db.rpc('refund_ussd_otp_attempt', { p_reference: open.reference, p_mobile: msisdn })
+            let res: Response
+            try {
+                res = await fetch('https://api.paystack.co/charge/submit_otp', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ reference: open.reference, otp }),
+                })
+            } catch {
+                await giveBack()
+                throw new Error('Paystack code check could not be reached')
+            }
+            if (res.status >= 500) {
+                await giveBack()
+                throw new Error(`Paystack code check unavailable (${res.status})`)
+            }
+            const body = await res.json().catch(() => null)
+            if (body?.status && ['success', 'pay_offline', 'pending'].includes(body?.data?.status)) {
+                await db.from('ussd_otp_charges').update({ used: true }).eq('reference', open.reference)
+                return 'ok'
+            }
+            return Number(taken) >= OTP_MAX_ATTEMPTS ? 'locked' : 'wrong'
         },
 
         async claimSubmit() {

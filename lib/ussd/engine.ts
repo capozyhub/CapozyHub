@@ -21,7 +21,7 @@ const audienceOf = (shop?: ShopRef): Audience => (shop ? 'shop' : 'normal')
 const PRODUCT_STEPS: readonly Step[] = ['network', 'bundles', 'who', 'phone', 'confirm', 'pay']
 const dataIsOff = (labels: MenuLabels, shop?: ShopRef) => !visibleProducts(labels, audienceOf(shop), MENU_PRODUCTS).includes('data')
 
-export type Step = 'resume' | 'code' | 'home' | 'network' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay'
+export type Step = 'resume' | 'code' | 'home' | 'network' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay' | 'otp'
 
 export interface ShopRef { id: string; slug: string; name: string }
 export interface Bundle { id: string; size: string; price: number }
@@ -64,6 +64,10 @@ export interface UssdServices {
     wallet(msisdn: string, packageId: string): Promise<Wallet | null>
     payMomo(msisdn: string, purchase: Purchase): Promise<{ ok: boolean; message?: string }>
     payWallet(msisdn: string, purchase: Purchase): Promise<{ ok: boolean; message?: string }>
+    /** Whether this number has a Mobile Money charge waiting for the code Paystack asked for. */
+    hasPendingOtp(msisdn: string): Promise<boolean>
+    /** Sends the code the payer typed for their waiting charge. The code is never stored or logged. */
+    submitOtp(msisdn: string, otp: string): Promise<'ok' | 'wrong' | 'locked' | 'expired'>
     /** True for the first caller only: one session can submit one payment. */
     claimSubmit(): Promise<boolean>
 }
@@ -80,10 +84,15 @@ const usableWallet = (wallet: Wallet | null): Wallet | null => (wallet && wallet
 
 // ── Screens ──────────────────────────────────────────────────────────────────
 
-function homeScreen(labels: MenuLabels, shop?: ShopRef, notice?: string): Reply {
+/** The home screen. Looks up whether this number has a payment waiting for its code. */
+async function home(msisdn: string, services: UssdServices, labels: MenuLabels, shop?: ShopRef, notice?: string): Promise<Reply> {
+    return homeScreen(labels, shop, notice, await services.hasPendingOtp(msisdn))
+}
+
+function homeScreen(labels: MenuLabels, shop?: ShopRef, notice?: string, otp = false): Reply {
     const products = visibleProducts(labels, audienceOf(shop), MENU_PRODUCTS)
     // Everything switched off for this audience: there is nothing to offer.
-    if (products.length === 0) return done(TEXT.unavailable)
+    if (products.length === 0 && !otp) return done(TEXT.unavailable)
     // The number -> product map is saved with the screen, like the bundle list, so a pick means
     // what the caller saw. It is checked against the settings again when the pick arrives.
     const options: Record<string, string> = {}
@@ -91,6 +100,10 @@ function homeScreen(labels: MenuLabels, shop?: ShopRef, notice?: string): Reply 
         options[String(i + 1)] = p
         return `${i + 1}. ${productName(labels, p)}`
     })
+    if (otp) {
+        options[String(products.length + 1)] = 'otp'
+        rows.push(`${products.length + 1}. ${TEXT.enterCodeOption}`)
+    }
     return ask(
         lines(notice, shop ? shopLabel(shop.name, labels) : TEXT.welcome, ...rows, TEXT.exit),
         { step: 'home', shop, options },
@@ -159,7 +172,7 @@ async function redraw(msisdn: string, state: UssdState, services: UssdServices, 
         case 'confirm':
         case 'pay':
             return quoteAndConfirm(msisdn, state, state.recipient!, services, labels)
-        default: return homeScreen(labels, state.shop)
+        default: return home(msisdn, services, labels, state.shop)
     }
 }
 
@@ -195,6 +208,11 @@ async function submit(msisdn: string, state: UssdState, services: UssdServices, 
     return done(result.ok ? TEXT.walletPaid : result.message ?? TEXT.error)
 }
 
+/** Ask for a shop code. A number with a payment waiting for its code may type 1 to enter it. */
+async function codeScreen(msisdn: string, services: UssdServices): Promise<Reply> {
+    return ask((await services.hasPendingOtp(msisdn)) ? TEXT.enterShopCodeOrCode : TEXT.enterShopCode, { step: 'code' })
+}
+
 // ── Entry points ─────────────────────────────────────────────────────────────
 
 /** A new dial. `shopCode` is anything dialled after the base code (*426*153*CODE#). */
@@ -208,11 +226,11 @@ export async function start(
 
     if (opts.shopCode) {
         const shop = await services.findShop(opts.shopCode, msisdn)
-        return shop ? homeScreen(labels, shop) : ask(TEXT.badShopCode, { step: 'code' })
+        return shop ? home(msisdn, services, labels, shop) : ask(TEXT.badShopCode, { step: 'code' })
     }
     if (opts.saved) return ask(TEXT.resume, { step: 'resume', saved: opts.saved })
-    if (shopCodeRequired && !(await services.isMember(msisdn))) return ask(TEXT.enterShopCode, { step: 'code' })
-    return homeScreen(labels)
+    if (shopCodeRequired && !(await services.isMember(msisdn))) return codeScreen(msisdn, services)
+    return home(msisdn, services, labels)
 }
 
 /** One key press in an open session. */
@@ -225,12 +243,12 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
     // A product switched off since this session began (or a saved session resumed after) is not
     // reachable: every step past the home screen belongs to data, so send them home.
     if (PRODUCT_STEPS.includes(state.step) && dataIsOff(labels, state.shop)) {
-        return homeScreen(labels, state.shop, TEXT.nothingHere)
+        return home(msisdn, services, labels, state.shop, TEXT.nothingHere)
     }
 
     // The storefront gate: with it on, a non-member only ever sees a shop's menu.
-    if (!state.shop && !['code', 'resume'].includes(state.step) && shopCodeRequired && !(await services.isMember(msisdn))) {
-        return ask(TEXT.enterShopCode, { step: 'code' })
+    if (!state.shop && !['code', 'resume', 'otp'].includes(state.step) && shopCodeRequired && !(await services.isMember(msisdn))) {
+        return codeScreen(msisdn, services)
     }
 
     switch (state.step) {
@@ -242,29 +260,46 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             // A saved shop session is only resumed while the shop is still open.
             if (saved.shop && !(await services.shopOpen(saved.shop))) return start(msisdn, services)
             // The product may have been switched off since the session was interrupted.
-            if (PRODUCT_STEPS.includes(saved.step) && dataIsOff(labels, saved.shop)) return homeScreen(labels, saved.shop, TEXT.nothingHere)
+            if (PRODUCT_STEPS.includes(saved.step) && dataIsOff(labels, saved.shop)) return home(msisdn, services, labels, saved.shop, TEXT.nothingHere)
             return redraw(msisdn, saved, services, labels)
         }
 
         case 'code': {
             if (choice === '0') return done(TEXT.goodbye)
+            // Only offered (and only answered) while this number has a payment waiting for its code.
+            if (choice === '1' && (await services.hasPendingOtp(msisdn))) return ask(TEXT.enterOtp, { step: 'otp' })
             const shop = await services.findShop(choice, msisdn)
-            return shop ? homeScreen(labels, shop) : ask(TEXT.badShopCode, state)
+            return shop ? home(msisdn, services, labels, shop) : ask(TEXT.badShopCode, state)
         }
 
         case 'home': {
             if (choice === '0') return done(TEXT.goodbye)
+            if (state.options?.[choice] === 'otp') return ask(TEXT.enterOtp, { step: 'otp', shop: state.shop })
             // A home screen saved before the menu was numbered by product has no map: it only ever had "1".
             const product = (state.options ? state.options[choice] : choice === '1' ? 'data' : undefined) as Product | undefined
             // Only a product that is still on the menu can be opened.
             if (!product || !visibleProducts(labels, audienceOf(state.shop), MENU_PRODUCTS).includes(product)) {
-                return homeScreen(labels, state.shop, TEXT.invalid)
+                return home(msisdn, services, labels, state.shop, TEXT.invalid)
             }
             return networkScreen(labels, state.shop)
         }
 
+        case 'otp': {
+            if (choice === '0') {
+                // Back must not open the menu to a non-member who got here from the shop-code screen.
+                if (!state.shop && shopCodeRequired && !(await services.isMember(msisdn))) return codeScreen(msisdn, services)
+                return home(msisdn, services, labels, state.shop)
+            }
+            // Digits only, so nothing else is ever sent to Paystack.
+            if (!/^\d{4,8}$/.test(choice)) return ask(TEXT.wrongOtp, state)
+            const result = await services.submitOtp(msisdn, choice)
+            if (result === 'ok') return done(TEXT.momoSent)
+            if (result === 'wrong') return ask(TEXT.wrongOtp, state)
+            return done(result === 'locked' ? TEXT.otpLocked : TEXT.otpExpired)
+        }
+
         case 'network': {
-            if (choice === '0') return homeScreen(labels, state.shop)
+            if (choice === '0') return home(msisdn, services, labels, state.shop)
             const network = /^[1-9]$/.test(choice) ? DATA_NETWORKS[Number(choice) - 1] : undefined
             if (!network) return networkScreen(labels, state.shop, TEXT.invalid)
             return bundleScreen(msisdn, { step: 'bundles', shop: state.shop, network, page: 0 }, services, labels)

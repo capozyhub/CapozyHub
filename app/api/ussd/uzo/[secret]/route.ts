@@ -10,7 +10,7 @@ const RESUME_MINUTES = 30
 
 /**
  * Uzo's application URL: /api/ussd/uzo/<USSD_CALLBACK_SECRET>.
- * Never log the request body: a key press can be a wallet PIN.
+ * Never log the request body: a key press can be a one-time code for a payment.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ secret: string }> }) {
     const { secret } = await params
@@ -87,5 +87,5 @@ async function findUnfinished(db: any, msisdn: string): Promise<UssdState | null
     await db.from('ussd_sessions').update({ completed: true }).eq('session_id', data.session_id)
     const state = data.state as UssdState
     const unfinished = state.step === 'resume' ? state.saved : state
-    return unfinished && !['home', 'code', 'network'].includes(unfinished.step) ? unfinished : null
+    return unfinished && !['home', 'code', 'network', 'otp'].includes(unfinished.step) ? unfinished : null
 }

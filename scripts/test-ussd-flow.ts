@@ -24,6 +24,8 @@ function fakes(over: Partial<UssdServices> = {}) {
         settings: async () => ({ enabled: true, shopCodeRequired: false, labels: DEFAULT_MENU_LABELS }),
         isMember: async () => false,
         shopOpen: async () => true,
+        hasPendingOtp: async () => false,
+        submitOtp: async () => 'expired',
         findShop: async code => (code === 'AB12' ? { id: 's1', slug: 'shop', name: 'Ama Shop' } : null),
         listBundles: async () => bundles,
         quote: async (_m, id) => ({ size: bundles.find(b => b.id === id)!.size, total: bundles.find(b => b.id === id)!.price }),
@@ -158,6 +160,50 @@ async function main() {
         const back = await advance(ME, resume.state as UssdState, '1', closed.services)
         assert.equal(back.state!.step, 'code')
         assert.equal(closed.paid.length, 0)
+    }    // A first-time payer whose charge asked for a code can dial again and type it.
+    {
+        const sent: string[] = []
+        let tries = 0
+        const otp = fakes({
+            hasPendingOtp: async () => true,
+            submitOtp: async (_m, code) => { sent.push(code); return code === '123456' ? 'ok' : ++tries >= 2 ? 'locked' : 'wrong' },
+        })
+        const home = await start(ME, otp.services)
+        assert.match(home.message, /2\. Enter code/)
+        // The option only exists while a code is waiting.
+        assert.doesNotMatch((await start(ME, fakes().services)).message, /Enter code/)
+        const prompt = await press(otp.services, home, '2')
+        assert.equal(prompt.state!.step, 'otp')
+        assert.doesNotMatch(prompt.message, /PIN/i)
+        // Anything that is not 4-8 digits never reaches Paystack.
+        await press(otp.services, prompt, 'abc', '12', '1234567890')
+        assert.deepEqual(sent, [])
+        const wrong = await press(otp.services, prompt, '111111')
+        assert.equal(wrong.state!.step, 'otp')
+        const end = await press(otp.services, wrong, '123456')
+        assert.equal(end.end, true)
+        assert.match(end.message, /Approve the payment prompt/)
+        assert.equal(otp.paid.length, 0) // entering a code never creates a payment itself
+        const locked = await press(otp.services, wrong, '000000')
+        assert.equal(locked.end, true)
+        assert.match(locked.message, /Too many/)
+
+        // A guest at the shop-code gate can still reach it, and only sees the hint while a code is waiting.
+        const gated = { settings: async () => ({ enabled: true, shopCodeRequired: true, labels: DEFAULT_MENU_LABELS }) }
+        const guestWith = fakes({ ...gated, hasPendingOtp: async () => true, submitOtp: async () => 'ok' })
+        const gate = await start(ME, guestWith.services)
+        assert.equal(gate.state!.step, 'code')
+        assert.match(gate.message, /1 to enter a code/)
+        const viaGate = await press(guestWith.services, gate, '1')
+        assert.equal(viaGate.state!.step, 'otp')
+        assert.equal((await press(guestWith.services, viaGate, '123456')).end, true)
+        assert.doesNotMatch((await start(ME, fakes(gated).services)).message, /1 to enter a code/)
+        // Back from the code screen must not open the member menu to a guest.
+        const back = await press(guestWith.services, viaGate, '0')
+        assert.equal(back.state!.step, 'code')
+        assert.doesNotMatch(back.message, /Buy a package/)
+        // Typing "1" at the shop-code screen with nothing waiting is just a bad code.
+        assert.equal((await press(fakes(gated).services, await start(ME, fakes(gated).services), '1')).state!.step, 'code')
     }    // Resuming a payment screen returns to confirm and charges nothing by itself.
     {
         const { services, paid } = fakes()
