@@ -6,15 +6,12 @@ import { ClayButton, Notice, TextField } from '@/components/auth/fields'
 import { FOCUS } from '@/components/auth/auth-shell'
 import { Switch } from '@/components/ui/switch'
 import { BRAND } from '@/lib/brand'
+import { MenuNames, type MenuNamesData } from './menu-names'
 import { toast } from '@/lib/toast'
 import { cn, formatCurrency, formatDate } from '@/lib/utils'
 
-interface Pkg {
-    id: string; network: string; size: string; price: number
-    agent_price: number | null; dealer_price: number | null; ussd_enabled: boolean; is_available: boolean
-}
 interface Payment { payment_reference: string; mobile: string; price: number; status: string; created_at: string }
-interface Data { settings: Record<string, string>; packages: Pkg[]; payments: Payment[]; secretConfigured: boolean }
+interface Data { settings: Record<string, string>; payments: Payment[]; secretConfigured: boolean; menuNames: MenuNamesData }
 
 const PAYMENT_LABEL: Record<string, string> = {
     pending: 'Waiting for payment', fulfilled: 'Paid, order created', failed: 'Paid, needs refund', expired: 'Not paid',
@@ -43,16 +40,18 @@ export default function AdminUssdPage() {
 
     useEffect(() => { load() }, [load])
 
-    const patch = async (body: unknown, success: string) => {
+    const patch = async (body: unknown, success: string): Promise<boolean> => {
         setSaving(true)
         try {
             const res = await fetch('/api/admin/ussd', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
             const result = await res.json().catch(() => ({}))
-            if (!res.ok) { toast.error(result.error || 'Could not save'); return }
+            if (!res.ok) { toast.error(result.error || 'Could not save'); return false }
             toast.success(success)
             await load()
+            return true
         } catch {
             toast.error('Something went wrong. Try again.')
+            return false
         } finally {
             setSaving(false)
         }
@@ -83,7 +82,7 @@ export default function AdminUssdPage() {
         <div className="space-y-5">
             <header>
                 <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">USSD</h1>
-                <p className="mt-1 text-sm text-muted-foreground">Controls for {BRAND.ussdCode} on Uzo.</p>
+                <p className="mt-1 text-sm text-muted-foreground">Controls for {BRAND.ussdCode} on Uzo. Packages and prices follow the Packages page: a package that is on there is on here too.</p>
             </header>
 
             {!data.secretConfigured && (
@@ -107,21 +106,19 @@ export default function AdminUssdPage() {
                 <section className="neu-raised rounded-[2rem] p-6">
                     <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); patch({ settings: { ussd_fee_percent: Number(fee), ussd_shop_activation_fee: Number(activationFee) } }, 'Fees saved') }}>
                         <h2 className="font-display text-xl font-bold tracking-tight">Fees</h2>
-                        <TextField id="ussd_fee" label="Fee on direct sales (%)" value={fee} onChange={setFee} hint="Added to the total. Shop sales use the storefront payment fee instead." />
+                        <TextField id="ussd_fee" label="USSD fee (%)" value={fee} onChange={setFee} hint="Added on top of the price for every USSD sale, direct and shop. Shop sales also carry the storefront payment fee." />
                         <TextField id="ussd_activation" label="Shop code activation fee (GH₵)" value={activationFee} onChange={setActivationFee} />
                         <ClayButton type="submit" loading={saving}>Save fees</ClayButton>
                     </form>
                 </section>
             </div>
 
-            <section className="neu-raised space-y-3 rounded-[2rem] p-5 sm:p-6">
-                <div>
-                    <h2 className="font-display text-xl font-bold tracking-tight">Packages on USSD</h2>
-                    <p className="text-sm text-muted-foreground">USSD uses your normal role prices, set under Packages. The number that dials gets its account&apos;s price; everyone else pays the customer price. Mobile Money never costs more than the customer price.</p>
-                </div>
-                {data.packages.length === 0 && <Notice>No data packages yet. Add them under Packages.</Notice>}
-                {data.packages.map(p => <PackageRow key={p.id} pkg={p} disabled={saving} onToggle={(ussd_enabled) => patch({ package: { id: p.id, ussd_enabled } }, `${p.network} ${p.size} saved`)} />)}
-            </section>
+            <MenuNames
+                key={JSON.stringify([data.menuNames.share, data.menuNames.rows])}
+                data={data.menuNames}
+                saving={saving}
+                onSave={menuNames => patch({ menuNames }, 'Menu names saved')}
+            />
 
             <section className="neu-raised space-y-3 rounded-[2rem] p-5 sm:p-6">
                 <h2 className="font-display text-xl font-bold tracking-tight">Recent direct payments</h2>
@@ -136,22 +133,6 @@ export default function AdminUssdPage() {
                     </div>
                 ))}
             </section>
-        </div>
-    )
-}
-
-function PackageRow({ pkg, disabled, onToggle }: { pkg: Pkg; disabled: boolean; onToggle: (enabled: boolean) => void }) {
-    return (
-        <div className="neu-raised-sm flex items-center gap-3 rounded-2xl p-4">
-            <div className="min-w-0 flex-1">
-                <p className="font-semibold">{pkg.network} {pkg.size}{!pkg.is_available && ' · unavailable'}</p>
-                <p className="text-sm text-muted-foreground">
-                    Customer {formatCurrency(pkg.price)}
-                    {Number(pkg.agent_price) > 0 && ` · Agent ${formatCurrency(Number(pkg.agent_price))}`}
-                    {Number(pkg.dealer_price) > 0 && ` · Dealer ${formatCurrency(Number(pkg.dealer_price))}`}
-                </p>
-            </div>
-            <Switch aria-label={`Sell ${pkg.network} ${pkg.size} on USSD`} checked={pkg.ussd_enabled} disabled={disabled} onCheckedChange={onToggle} />
         </div>
     )
 }

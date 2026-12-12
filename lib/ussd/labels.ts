@@ -6,44 +6,59 @@
  * Internal names (database, website, suppliers) are untouched.
  */
 import { BRAND } from '@/lib/brand'
-
-/** Internal network name (data_packages.network) -> what the screen shows. */
-const NETWORK_LABELS: Record<string, string> = {
-    'MTN': 'Yello',
-    'Telecel': 'Red',
-    'AT-iShare': 'ATShare',
-    'AT-BigTime': 'ATBigTym',
-}
-
-export const networkLabel = (network: string) => NETWORK_LABELS[network] ?? 'Other'
+import { PRODUCTS, MENU_NETWORKS, NETWORK_MAX, PRODUCT_MAX, SCREEN_BUDGET, SHOP_NAME_MAX, DEFAULT_MENU_LABELS, networkName, productName, type MenuLabels } from './menu-labels'
 
 /** A package size: "5GB" -> "5Gg", "86mb+83.24 minutes" -> "86Mg+83.24 mins". */
 export const sizeLabel = (size: string) =>
     size.trim().replace(/\s*GB/gi, 'Gg').replace(/\s*MB/gi, 'Mg').replace(/minutes?/gi, 'mins')
 
 /** Shop names are typed by their owners, so they are cleaned before they reach the screen. */
-const NAME_REWRITES: Array<[RegExp, string]> = [
-    [/mtn/gi, 'Yello'],
-    [/vodafone|telecel|voda/gi, 'Red'],
-    [/airtel[\s-]*tigo|airtel|tigo/gi, 'AT'],
-    [/(?:\bAT[\s-]*)?big[\s-]*time/gi, 'ATBigTym'],
-    [/(?:\bAT[\s-]*)?\bi[\s-]*share/gi, 'ATShare'],
-    [/bundles?|data/gi, ''],
-    [/(\d)\s*GB/gi, '$1Gg'],
-    [/\bGB\b/gi, ''],
-]
-
-export const shopLabel = (name: string) => {
-    const clean = NAME_REWRITES.reduce((text, [find, put]) => text.replace(find, put), name)
-    return clean.replace(/\s{2,}/g, ' ').trim().slice(0, 30) || TEXT.welcome
+const nameRewrites = (labels: MenuLabels): Array<[RegExp, string]> => {
+    const net = (n: string) => networkName(labels, 'data', n)
+    return [
+        // Admin names cannot contain "$" (see nameProblem), so they are safe as replacement text.
+        [/mtn/gi, net('MTN')],
+        [/vodafone|telecel|voda/gi, net('Telecel')],
+        [/airtel[\s-]*tigo|airtel|tigo/gi, 'AT'],
+        [/(?:\bAT[\s-]*)?big[\s-]*time/gi, net('AT-BigTime')],
+        [/(?:\bAT[\s-]*)?\bi[\s-]*share/gi, net('AT-iShare')],
+        [/bundles?|data/gi, ''],
+        [/(\d)\s*GB/gi, '$1Gg'],
+        [/\bGB\b/gi, ''],
+    ]
 }
+
+export const shopLabel = (name: string, labels: MenuLabels = DEFAULT_MENU_LABELS) => {
+    const clean = nameRewrites(labels).reduce((text, [find, put]) => text.replace(find, put), name)
+    return clean.replace(/\s{2,}/g, ' ').trim().slice(0, SHOP_NAME_MAX) || TEXT.welcome
+}
+
+/**
+ * Why a set of menu names would overflow or confuse a screen, or null when it fits. Builds the
+ * longest home screen and every network screen, so a save that passes cannot hide an option.
+ */
+export function menuLabelsProblem(labels: MenuLabels, budget: number = SCREEN_BUDGET): string | null {
+    const dup = (names: string[]) => new Set(names.map(n => n.toLowerCase())).size !== names.length
+    const products = PRODUCTS.map(p => productName(labels, p))
+    if (dup(products)) return 'Two products have the same name.'
+    const home = [ 'x'.repeat(SHOP_NAME_MAX), ...products.map((n, i) => `${i + 1}. ${n}`), TEXT.exit ].join('\n')
+    if (home.length > budget) return `The first screen would be ${home.length - budget} characters too long. Shorten the product names.`
+    for (const product of PRODUCTS) {
+        const names = MENU_NETWORKS.map(n => networkName(labels, product, n))
+        if (dup(names)) return `Two networks under ${productName(labels, product)} have the same name.`
+        const screen = [TEXT.chooseNetwork, ...names.map((n, i) => `${i + 1}. ${n}`), TEXT.back].join('\n')
+        if (screen.length > budget) return `The network screen under ${productName(labels, product)} would be ${screen.length - budget} characters too long. Shorten the network names.`
+    }
+    return null
+}
+
+export { PRODUCT_MAX, NETWORK_MAX }
 
 /** An amount of money. "GHS" rather than the cedi sign, which many handsets cannot draw. */
 export const amountLabel = (amount: number) => `GHS ${amount.toFixed(2)}`
 
 export const TEXT = {
     welcome: `Welcome to ${BRAND.name}`,
-    serviceData: 'Buy a package',
     exit: '0. Exit',
     back: '0. Back',
     more: 'More',
@@ -64,8 +79,9 @@ export const TEXT = {
     badPhone: 'That number is not valid. Enter it again:\n0. Back',
     wrongNetwork: 'That number does not match the network chosen. Enter another:\n0. Back',
     blockedPhone: 'That number cannot be used. Enter another:\n0. Back',
+    /** `network` is the name already chosen by the admin (see networkName). */
     confirm: (network: string, size: string, phone: string, total: number) =>
-        `${networkLabel(network)} ${sizeLabel(size)}\nTo: ${phone}\nTotal: ${amountLabel(total)}`,
+        `${network} ${sizeLabel(size)}\nTo: ${phone}\nTotal: ${amountLabel(total)}`,
     confirmOptions: '1. Confirm\n0. Cancel',
     howToPay: (total: number) => `Pay with:\n1. Mobile Money ${amountLabel(total)}`,
     walletOption: (total: number, balance: number) => `2. ${BRAND.walletName} ${amountLabel(total)} (has ${amountLabel(balance)})`,

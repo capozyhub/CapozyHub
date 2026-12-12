@@ -6,11 +6,12 @@ import assert from 'node:assert/strict'
 import { advance, start, type Purchase, type UssdServices, type UssdState, type Reply } from '../lib/ussd/engine'
 import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
 import { pickMomoPrice } from '../lib/ussd/pricing'
-import { TEXT, networkLabel, shopLabel, sizeLabel } from '../lib/ussd/labels'
+import { TEXT, menuLabelsProblem, shopLabel, sizeLabel } from '../lib/ussd/labels'
+import { DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, PRODUCTS, nameProblem, networkName, productName, rowsToMenuLabels } from '../lib/ussd/menu-labels'
 import { DATA_NETWORKS } from '../lib/network-stock'
 
 /** Words Uzo does not permit on screen. */
-const FORBIDDEN = /MTN|Telecel|Voda|Airtel|Tigo|iShare|BigTime|\bAT-|data|bundle|\d\s*[GM]B\b|\bGB\b|GH₵/i
+const FORBIDDEN = FORBIDDEN_ON_SCREEN
 
 const ME = '0241234567' // an MTN prefix
 const bundles = Array.from({ length: 7 }, (_, i) => ({ id: `p${i + 1}`, size: `${i + 1}GB`, price: (i + 1) * 5 }))
@@ -19,7 +20,7 @@ function fakes(over: Partial<UssdServices> = {}) {
     const paid: Array<{ method: string; purchase: Purchase }> = []
     let claimed = false
     const services: UssdServices = {
-        settings: async () => ({ enabled: true, shopCodeRequired: false }),
+        settings: async () => ({ enabled: true, shopCodeRequired: false, labels: DEFAULT_MENU_LABELS }),
         isMember: async () => false,
         findShop: async code => (code === 'AB12' ? { id: 's1', slug: 'shop', name: 'Ama Shop' } : null),
         listBundles: async () => bundles,
@@ -98,11 +99,23 @@ async function main() {
         assert.equal((await press(services, confirm, '1')).end, true)
         assert.equal(paid.length, 0)
     }
-    // Too little balance: no wallet debit.
+    // Too little balance: the wallet is not even offered, and the confirm goes straight to Mobile Money.
     {
         const { services, paid } = fakes({ wallet: async () => ({ balance: 1, total: 4 }) })
-        const reply = await press(services, await start(ME, services), '1', '1', '1', '1', '1', '2')
-        assert.equal(reply.state!.step, 'pay')
+        const end = await press(services, await start(ME, services), '1', '1', '1', '1', '1')
+        assert.equal(end.end, true)
+        assert.doesNotMatch(end.message, /Wallet/)
+        assert.deepEqual(paid.map(p => p.method), ['momo'])
+    }
+    // A balance that drops after the pay screen was drawn: option 2 is refused, nothing is debited.
+    {
+        let balance = 100
+        const { services, paid } = fakes({ wallet: async () => ({ balance, total: 4 }) })
+        const pay = await press(services, await start(ME, services), '1', '1', '1', '1', '1')
+        balance = 1
+        const again = await press(services, pay, '2')
+        assert.equal(again.state!.step, 'pay')
+        assert.doesNotMatch(again.message, /Wallet/)
         assert.equal(paid.length, 0)
     }
     // A shop sale never offers the wallet.
@@ -115,7 +128,7 @@ async function main() {
     }
     // Storefront mode: a guest only gets in with a shop code.
     {
-        const { services } = fakes({ settings: async () => ({ enabled: true, shopCodeRequired: true }) })
+        const { services } = fakes({ settings: async () => ({ enabled: true, shopCodeRequired: true, labels: DEFAULT_MENU_LABELS }) })
         const gate = await start(ME, services)
         assert.equal(gate.state!.step, 'code')
         assert.equal((await press(services, gate, 'ZZ99')).state!.step, 'code')
@@ -123,7 +136,7 @@ async function main() {
     }
     // Switched off means off.
     {
-        const { services } = fakes({ settings: async () => ({ enabled: false, shopCodeRequired: false }) })
+        const { services } = fakes({ settings: async () => ({ enabled: false, shopCodeRequired: false, labels: DEFAULT_MENU_LABELS }) })
         assert.equal((await start(ME, services)).end, true)
     }
     // Resuming a payment screen returns to confirm and charges nothing by itself.
@@ -136,7 +149,7 @@ async function main() {
     }
 
     // Permitted wording: every fixed text, network, size and owner-typed shop name.
-    assert.deepEqual(DATA_NETWORKS.map(networkLabel), ['Yello', 'Red', 'ATShare', 'ATBigTym'])
+    assert.deepEqual(DATA_NETWORKS.map(n => networkName(DEFAULT_MENU_LABELS, 'data', n)), ['Yello', 'Red', 'ATShare', 'ATBigTym'])
     assert.deepEqual(['1GB', '20gb', '86mb+83.24 minutes '].map(sizeLabel), ['1Gg', '20Gg', '86Mg+83.24 mins'])
     assert.equal(shopLabel('MTN Data Bundles by Ama'), 'Yello by Ama')
     assert.equal(shopLabel('DATA'), TEXT.welcome)
@@ -144,7 +157,7 @@ async function main() {
         assert.doesNotMatch(shopLabel(name), FORBIDDEN, shopLabel(name))
     }
     for (const value of Object.values(TEXT)) {
-        const text = typeof value === 'function' ? (value as (...a: unknown[]) => string)(...(value === TEXT.confirm ? ['MTN', '5GB', ME, 10] : [10, 20])) : value
+        const text = typeof value === 'function' ? (value as (...a: unknown[]) => string)(...(value === TEXT.confirm ? ['Yello', '5GB', ME, 10] : [10, 20])) : value
         assert.doesNotMatch(text, FORBIDDEN, text)
     }
     {
@@ -153,6 +166,47 @@ async function main() {
         assert.doesNotMatch(home.message, FORBIDDEN, home.message)
     }
 
+    // Admin menu names: defaults, shared names, limits and screen fit.
+    {
+        assert.equal(productName(DEFAULT_MENU_LABELS, 'data'), 'Buy a package')
+        const custom = rowsToMenuLabels(true, [
+            { scope: 'data', network: '', label: 'Get a pack' },
+            { scope: 'shared', network: 'MTN', label: 'Gold' },
+            { scope: 'airtime', network: 'MTN', label: 'Sun' },
+        ])
+        assert.equal(productName(custom, 'data'), 'Get a pack')
+        // Sharing on: every product uses the shared name. Off: the product's own name, else shared.
+        assert.equal(networkName(custom, 'airtime', 'MTN'), 'Gold')
+        const own = { ...custom, share: false }
+        assert.equal(networkName(own, 'airtime', 'MTN'), 'Sun')
+        assert.equal(networkName(own, 'data', 'MTN'), 'Gold')
+        assert.equal(networkName(own, 'data', 'Telecel'), 'Red')
+        // An empty or whitespace name falls back to the default.
+        assert.equal(productName(rowsToMenuLabels(true, [{ scope: 'data', network: '', label: '   ' }]), 'data'), 'Buy a package')
+        // A name over the limit is shortened on screen even if it is already stored.
+        assert.equal(networkName(rowsToMenuLabels(true, [{ scope: 'shared', network: 'MTN', label: 'A'.repeat(40) }]), 'data', 'MTN').length, 10)
+
+        assert.equal(nameProblem('Gold', 10), null)
+        assert.ok(nameProblem('MTN', 10), 'real network name')
+        assert.ok(nameProblem('Data pack', 16), 'forbidden word')
+        assert.ok(nameProblem('Big pack 5GB', 16), 'GB size')
+        assert.ok(nameProblem('Twelve chars', 10), 'too long')
+        assert.ok(nameProblem('a\nb', 10), 'newline')
+        assert.ok(nameProblem('50$', 10), 'dollar sign')
+
+        assert.equal(menuLabelsProblem(DEFAULT_MENU_LABELS), null)
+        // Names at the limit on every entry overflow a screen, and the save is refused.
+        const huge = rowsToMenuLabels(true, [
+            ...PRODUCTS.map((p, i) => ({ scope: p, network: '', label: `${'P'.repeat(15)}${i}` })),
+            ...['MTN', 'Telecel', 'AT-iShare', 'AT-BigTime'].map((n, i) => ({ scope: 'shared', network: n, label: `${'N'.repeat(9)}${i}` })),
+        ])
+        assert.equal(menuLabelsProblem(huge), null, 'names at the limits fit the real budget')
+        assert.match(menuLabelsProblem(huge, 100) ?? '', /too long/)
+        // Two entries with one name are refused.
+        assert.match(menuLabelsProblem(rowsToMenuLabels(true, [{ scope: 'shared', network: 'MTN', label: 'Red' }])) ?? '', /same name/)
+        // Shop names use the admin's network name, and the shop screen carries it.
+        assert.equal(shopLabel('MTN Deals', custom), 'Gold Deals')
+    }
     // Uzo's wire format.
     const parsed = parseUzoRequest({ sessionID: '123', msisdn: '+233241234567', ussdServiceOp: '1', ussdString: '*426*153*AB12#', code: '*426*153#', network: '01' })
     assert.deepEqual([parsed?.kind, parsed?.msisdn, parsed?.shopCode], ['start', ME, 'AB12'])

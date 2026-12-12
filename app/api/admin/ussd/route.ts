@@ -2,9 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { validateAdminAccess } from '@/lib/auth-utils'
 import { createServerClient } from '@/lib/supabase'
+import { menuLabelsProblem } from '@/lib/ussd/labels'
+import {
+    DEFAULT_NETWORK_LABELS, DEFAULT_PRODUCT_LABELS, MENU_NETWORKS, NETWORK_MAX, PRODUCTS, PRODUCT_MAX, SHARED,
+    cleanName, nameProblem, rowsToMenuLabels,
+} from '@/lib/ussd/menu-labels'
 
-/** Admin-only USSD controls: switches, fees, which packages are sold, and payments to chase. */
-const SETTING_KEYS = ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent', 'ussd_shop_activation_fee'] as const
+/** Admin-only USSD controls: switches, fees, menu names, and payments to chase. Which packages are sold follows the Packages page. */
+const SETTING_KEYS = ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent', 'ussd_shop_activation_fee', 'ussd_share_network_names'] as const
 
 const patchSchema = z.union([
     z.object({
@@ -16,9 +21,10 @@ const patchSchema = z.union([
         }).strict(),
     }).strict(),
     z.object({
-        package: z.object({
-            id: z.string().uuid(),
-            ussd_enabled: z.boolean(),
+        menuNames: z.object({
+            share: z.boolean(),
+            // Every name the admin set. A missing or empty one means the default.
+            rows: z.array(z.object({ scope: z.string().max(10), network: z.string().max(12), label: z.string().max(60) }).strict()).max(40),
         }).strict(),
     }).strict(),
 ])
@@ -28,19 +34,24 @@ export async function GET() {
     if (access.error) return NextResponse.json({ error: access.error }, { status: access.status })
 
     const db = createServerClient() as any
-    const [settings, packages, payments] = await Promise.all([
+    const [settings, payments, labelRows] = await Promise.all([
         db.from('admin_settings').select('key, value').in('key', SETTING_KEYS),
-        db.from('data_packages').select('id, network, size, price, agent_price, dealer_price, ussd_enabled, is_available').order('network').order('sort_order'),
         db.from('ussd_pending_orders').select('payment_reference, mobile, price, status, created_at').not('payment_reference', 'is', null).order('created_at', { ascending: false }).limit(30),
+        db.from('ussd_menu_labels').select('scope, network, label'),
     ])
-    if (settings.error || packages.error || payments.error) {
+    if (settings.error || payments.error || labelRows.error) {
         return NextResponse.json({ error: 'Could not load USSD settings' }, { status: 500 })
     }
 
     return NextResponse.json({
         settings: Object.fromEntries((settings.data ?? []).map((r: any) => [r.key, String(r.value)])),
-        packages: packages.data,
         payments: payments.data,
+        menuNames: {
+            share: String((settings.data ?? []).find((r: any) => r.key === 'ussd_share_network_names')?.value) !== 'false',
+            rows: labelRows.data ?? [],
+            defaults: { products: DEFAULT_PRODUCT_LABELS, networks: DEFAULT_NETWORK_LABELS },
+            limits: { product: PRODUCT_MAX, network: NETWORK_MAX },
+        },
         // Whether the secret is in place. Never the secret itself.
         secretConfigured: (process.env.USSD_CALLBACK_SECRET?.length ?? 0) >= 24,
     })
@@ -54,15 +65,43 @@ export async function PATCH(request: NextRequest) {
     if (!parsed.success) return NextResponse.json({ error: 'Check the values and try again' }, { status: 400 })
 
     const db = createServerClient() as any
-    if ('settings' in parsed.data) {
+    if ('menuNames' in parsed.data) {
+        const checked = checkMenuNames(parsed.data.menuNames)
+        if ('error' in checked) return NextResponse.json({ error: checked.error }, { status: 400 })
+        const { error: rowsError } = await db.rpc('replace_ussd_menu_labels', { p_rows: checked.rows })
+        if (rowsError) return NextResponse.json({ error: 'Could not save the names' }, { status: 500 })
+        const { error } = await db.from('admin_settings').upsert({ key: 'ussd_share_network_names', value: String(parsed.data.menuNames.share), updated_at: new Date().toISOString() }, { onConflict: 'key' })
+        if (error) return NextResponse.json({ error: 'Names saved, but the sharing switch was not' }, { status: 500 })
+    } else {
         const rows = Object.entries(parsed.data.settings).map(([key, value]) => ({ key, value: String(value), updated_at: new Date().toISOString() }))
         if (rows.length === 0) return NextResponse.json({ error: 'Nothing to save' }, { status: 400 })
         const { error } = await db.from('admin_settings').upsert(rows, { onConflict: 'key' })
         if (error) return NextResponse.json({ error: 'Could not save' }, { status: 500 })
-    } else {
-        const { id, ...changes } = parsed.data.package
-        const { error } = await db.from('data_packages').update({ ...changes, updated_at: new Date().toISOString() }).eq('id', id)
-        if (error) return NextResponse.json({ error: 'Could not save the package' }, { status: 500 })
     }
     return NextResponse.json({ success: true })
+}
+
+/**
+ * Validates every name, then the whole menu: a set that would overflow a screen or repeat a
+ * name is refused as a whole, so the live menu never changes to something broken.
+ */
+function checkMenuNames(input: { share: boolean; rows: Array<{ scope: string; network: string; label: string }> }):
+    { rows: Array<{ scope: string; network: string; label: string }> } | { error: string } {
+    const seen = new Set<string>()
+    const rows: Array<{ scope: string; network: string; label: string }> = []
+    for (const row of input.rows) {
+        const label = cleanName(row.label)
+        if (!label) continue // empty means "use the default"
+        const isProduct = row.network === ''
+        const validScope = isProduct ? (PRODUCTS as readonly string[]).includes(row.scope) : row.scope === SHARED || (PRODUCTS as readonly string[]).includes(row.scope)
+        if (!validScope || (!isProduct && !MENU_NETWORKS.includes(row.network))) return { error: 'Unknown menu entry' }
+        const key = `${row.scope}|${row.network}`
+        if (seen.has(key)) return { error: 'The same entry was sent twice' }
+        seen.add(key)
+        const problem = nameProblem(label, isProduct ? PRODUCT_MAX : NETWORK_MAX)
+        if (problem) return { error: `"${label}": ${problem}` }
+        rows.push({ scope: row.scope, network: row.network, label })
+    }
+    const overflow = menuLabelsProblem(rowsToMenuLabels(input.share, rows))
+    return overflow ? { error: overflow } : { rows }
 }

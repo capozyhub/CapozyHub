@@ -1,0 +1,93 @@
+/**
+ * The names an admin can give to menu entries (products, and networks under a product).
+ * Pure, so the admin form, the API and the menus all use the same rules.
+ *
+ * Nothing set means the default below, which is what the menus showed before names were
+ * editable. A name can never be empty: clearing a box means "use the default".
+ */
+import { DATA_NETWORKS } from '@/lib/network-stock'
+
+export const PRODUCTS = ['data', 'airtime', 'results', 'afa'] as const
+export type Product = (typeof PRODUCTS)[number]
+/** Scope of the network names every product uses while "same names for all" is on. */
+export const SHARED = 'shared'
+export type Scope = Product | typeof SHARED
+
+export const MENU_NETWORKS: readonly string[] = DATA_NETWORKS
+
+export const PRODUCT_MAX = 16
+export const NETWORK_MAX = 10
+/** The most characters one USSD screen may hold. Gateways cut off past this. */
+export const SCREEN_BUDGET = 160
+/** The longest shop name the home screen shows (see shopLabel). */
+export const SHOP_NAME_MAX = 30
+
+export const DEFAULT_PRODUCT_LABELS: Record<Product, string> = {
+    data: 'Buy a package',
+    airtime: 'Top up',
+    results: 'Result card',
+    afa: 'Registration',
+}
+
+export const DEFAULT_NETWORK_LABELS: Record<string, string> = {
+    'MTN': 'Yello',
+    'Telecel': 'Red',
+    'AT-iShare': 'ATShare',
+    'AT-BigTime': 'ATBigTym',
+}
+
+/** Words Uzo does not permit on screen. Also checked on every saved name. */
+export const FORBIDDEN_ON_SCREEN = /MTN|Telecel|Voda|Airtel|Tigo|iShare|BigTime|\bAT-|data|bundle|\d\s*[GM]B\b|\bGB\b|GH₵/i
+const SAFE_CHARACTERS = /^[A-Za-z0-9 &+\-.,'!?()]+$/
+
+export interface MenuLabels {
+    /** True: every product uses the shared network names. */
+    share: boolean
+    products: Partial<Record<Product, string>>
+    /** Keyed `${scope}|${network}`. */
+    networks: Record<string, string>
+}
+
+export const DEFAULT_MENU_LABELS: MenuLabels = { share: true, products: {}, networks: {} }
+
+export const networkKey = (scope: Scope, network: string) => `${scope}|${network}`
+
+const fit = (text: string, max: number) => (text.length > max ? text.slice(0, max).trim() : text)
+
+export function productName(labels: MenuLabels, product: Product): string {
+    return fit(labels.products[product] || DEFAULT_PRODUCT_LABELS[product], PRODUCT_MAX)
+}
+
+export function networkName(labels: MenuLabels, product: Product, network: string): string {
+    const own = labels.share ? undefined : labels.networks[networkKey(product, network)]
+    const name = own || labels.networks[networkKey(SHARED, network)] || DEFAULT_NETWORK_LABELS[network] || 'Other'
+    return fit(name, NETWORK_MAX)
+}
+
+/** What is wrong with one typed name, or null when it can be saved. */
+export function nameProblem(text: string, max: number): string | null {
+    if (text.length > max) return `Use ${max} characters or fewer.`
+    if (!SAFE_CHARACTERS.test(text)) return 'Use letters, numbers, spaces and & + - . , \' ! ? ( ) only.'
+    if (FORBIDDEN_ON_SCREEN.test(text)) return 'This word is not allowed on the screen.'
+    return null
+}
+
+export interface MenuLabelRow { scope: string; network: string; label: string }
+
+/** Database rows to the lookup the menus use. Rows for unknown scopes are ignored. */
+export function rowsToMenuLabels(share: boolean, rows: MenuLabelRow[]): MenuLabels {
+    const labels: MenuLabels = { share, products: {}, networks: {} }
+    for (const row of rows) {
+        const label = cleanName(String(row.label ?? ''))
+        if (!label) continue
+        if (row.network === '' && (PRODUCTS as readonly string[]).includes(row.scope)) {
+            labels.products[row.scope as Product] = label
+        } else if (row.network !== '' && (row.scope === SHARED || (PRODUCTS as readonly string[]).includes(row.scope))) {
+            labels.networks[networkKey(row.scope as Scope, row.network)] = label
+        }
+    }
+    return labels
+}
+
+/** Collapse whitespace so " a  b " is stored as "a b". */
+export const cleanName = (text: string) => text.replace(/\s+/g, ' ').trim()

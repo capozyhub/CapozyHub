@@ -26,9 +26,10 @@ import { findBlacklistedPhones } from '@/lib/data-orders/guards'
 import { phoneLookupVariants } from '@/lib/data-orders/phone'
 import { placeDataOrders } from '@/lib/data-orders/place'
 import { triggerFulfillment } from '@/lib/fulfillment-trigger'
-import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack } from '@/lib/shop-checkout'
+import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack, resolveShopDataFees, shopDataTotal } from '@/lib/shop-checkout'
 import { resolveMomoWallet } from '@/lib/momo-wallet'
 import { TEXT } from './labels'
+import { rowsToMenuLabels, type MenuLabels } from './menu-labels'
 import { pickMomoPrice, type RolePrice } from './pricing'
 import type { Purchase, ShopRef, UssdServices } from './engine'
 
@@ -60,10 +61,21 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         const { data, error } = await db
             .from('admin_settings')
             .select('key, value')
-            .in('key', ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent'])
+            .in('key', ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent', 'ussd_share_network_names'])
         if (error) throw new Error(`USSD settings unavailable: ${error.message}`)
         settingsCache = Object.fromEntries((data ?? []).map((r: any) => [r.key, r.value]))
         return settingsCache!
+    }
+
+    let labelsCache: MenuLabels | null = null
+    /** The admin's menu names. A failed read falls back to the defaults, so the menu still opens. */
+    async function menuLabels(): Promise<MenuLabels> {
+        if (labelsCache) return labelsCache
+        const settings = await allSettings()
+        const { data, error } = await db.from('ussd_menu_labels').select('scope, network, label')
+        if (error) console.error('[USSD] menu names unavailable, using defaults:', error.message)
+        labelsCache = rowsToMenuLabels(String(settings.ussd_share_network_names) !== 'false', error ? [] : data ?? [])
+        return labelsCache
     }
 
     /**
@@ -133,13 +145,13 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             .select('*')
             .eq('id', packageId)
             .eq('is_available', true)
-            .eq('ussd_enabled', true)
             .maybeSingle()
         return data as any
     }
 
     const shopCheckout = (shop: ShopRef, packageId: string, recipient: string) =>
-        computeShopCheckout(db, { shopSlug: shop.slug, packageId, guestPhone: recipient, orderType: 'data' } as any)
+        // channel 'ussd' adds the admin's USSD fee, so the quote and the charge match the list.
+        computeShopCheckout(db, { shopSlug: shop.slug, packageId, guestPhone: recipient, orderType: 'data', channel: 'ussd' } as any)
 
     /** The package of a direct sale, if it can still be sold. */
     async function sellable(packageId: string) {
@@ -163,8 +175,13 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 const data = await res.json()
                 const status = data?.data?.status
                 if (!data?.status || !['pay_offline', 'pending', 'success'].includes(status)) {
-                    // send_otp and friends cannot be answered once the session is closed.
-                    console.error(`[USSD] charge ${reference} did not start: ${status ?? data?.message ?? 'unknown'}`)
+                    // send_otp / send_pin and friends cannot be answered once the session is closed,
+                    // and nobody can be told on screen. Log it plainly and close the pending row so
+                    // it does not sit open for two hours.
+                    console.error(`[USSD] charge ${reference} could not start (${status ?? data?.message ?? 'unknown'}); the caller was not prompted`)
+                    if (reference.startsWith('USSD-')) {
+                        await db.from('ussd_pending_orders').update({ status: 'expired' }).eq('payment_reference', reference).eq('status', 'pending')
+                    }
                 }
             } catch (e) {
                 console.error(`[USSD] charge ${reference} failed:`, e)
@@ -175,7 +192,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
     return {
         async settings() {
             const s = await allSettings()
-            return { enabled: String(s.ussd_enabled) === 'true', shopCodeRequired: String(s.ussd_storefront_mode) === 'true' }
+            return { enabled: String(s.ussd_enabled) === 'true', shopCodeRequired: String(s.ussd_storefront_mode) === 'true', labels: await menuLabels() }
         },
 
         async isMember(msisdn) {
@@ -211,7 +228,6 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 .select('*')
                 .eq('network', network)
                 .eq('is_available', true)
-                .eq('ussd_enabled', true)
                 .order('sort_order', { ascending: true })
             if (!packages?.length) return []
 
@@ -222,9 +238,16 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     .eq('shop_id', shop.id)
                     .in('package_id', packages.map((p: any) => p.id))
                 const prices = new Map<string, number>((rows ?? []).map((r: any) => [r.package_id, Number(r.selling_price)]))
+                // Show what the caller will actually pay (price + Paystack fee + USSD fee), the same
+                // figure the confirm screen and the charge use.
+                const fees = await resolveShopDataFees(db, shop.id, true)
                 return packages
                     .filter((p: any) => (prices.get(p.id) ?? 0) > 0)
-                    .map((p: any) => ({ id: p.id, size: String(p.size), price: prices.get(p.id)! }))
+                    .map((p: any) => ({
+                        id: p.id,
+                        size: String(p.size),
+                        price: money(shopDataTotal(prices.get(p.id)!, fees.paystackPercent, fees.ussdPercent).totalPesewas / 100),
+                    }))
             }
 
             const priced = await Promise.all(packages.map(async (p: any) => {

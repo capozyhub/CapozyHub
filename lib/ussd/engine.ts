@@ -7,7 +7,8 @@
  */
 import { DATA_NETWORKS } from '@/lib/network-stock'
 import { checkRecipientNetwork, validateGhanaianPhone } from '@/lib/phone-validation'
-import { TEXT, amountLabel, networkLabel, shopLabel, sizeLabel } from './labels'
+import { TEXT, amountLabel, shopLabel, sizeLabel } from './labels'
+import { networkName, productName, type MenuLabels } from './menu-labels'
 
 export const PAGE_SIZE = 5
 
@@ -40,8 +41,8 @@ export interface Wallet { balance: number; total: number }
 export type Purchase = { packageId: string; network: string; recipient: string; total: number; shop?: ShopRef }
 
 export interface UssdServices {
-    /** The master switch and the guest storefront switch. */
-    settings(): Promise<{ enabled: boolean; shopCodeRequired: boolean }>
+    /** The master switch, the guest storefront switch, and the names the admin gave the menus. */
+    settings(): Promise<{ enabled: boolean; shopCodeRequired: boolean; labels: MenuLabels }>
     isMember(msisdn: string): Promise<boolean>
     findShop(code: string): Promise<ShopRef | null>
     listBundles(msisdn: string, network: string, shop?: ShopRef): Promise<Bundle[]>
@@ -61,24 +62,30 @@ export type Reply = { message: string; end: boolean; state?: UssdState }
 const ask = (message: string, state: UssdState): Reply => ({ message, end: false, state })
 const done = (message: string): Reply => ({ message, end: true })
 
-const lines = (...parts: Array<string | false | undefined>) => parts.filter(Boolean).join('\n')
+const lines = (...parts: Array<string | false | null | undefined>) => parts.filter(Boolean).join('\n')
+
+/** The wallet is only offered when it can cover the price. */
+const usableWallet = (wallet: Wallet | null): Wallet | null => (wallet && wallet.balance >= wallet.total ? wallet : null)
 
 // ── Screens ──────────────────────────────────────────────────────────────────
 
-function homeScreen(shop?: ShopRef, notice?: string): Reply {
-    return ask(lines(notice, shop ? shopLabel(shop.name) : TEXT.welcome,`1. ${TEXT.serviceData}`, TEXT.exit), { step: 'home', shop })
+function homeScreen(labels: MenuLabels, shop?: ShopRef, notice?: string): Reply {
+    return ask(
+        lines(notice, shop ? shopLabel(shop.name, labels) : TEXT.welcome, `1. ${productName(labels, 'data')}`, TEXT.exit),
+        { step: 'home', shop },
+    )
 }
 
-function networkScreen(shop?: ShopRef, notice?: string): Reply {
+function networkScreen(labels: MenuLabels, shop?: ShopRef, notice?: string): Reply {
     return ask(
-        lines(notice, TEXT.chooseNetwork, ...DATA_NETWORKS.map((n, i) => `${i + 1}. ${networkLabel(n)}`), TEXT.back),
+        lines(notice, TEXT.chooseNetwork, ...DATA_NETWORKS.map((n, i) => `${i + 1}. ${networkName(labels, 'data', n)}`), TEXT.back),
         { step: 'network', shop },
     )
 }
 
-async function bundleScreen(msisdn: string, state: UssdState, services: UssdServices, notice?: string): Promise<Reply> {
+async function bundleScreen(msisdn: string, state: UssdState, services: UssdServices, labels: MenuLabels, notice?: string): Promise<Reply> {
     const bundles = await services.listBundles(msisdn, state.network!, state.shop)
-    if (bundles.length === 0) return networkScreen(state.shop, TEXT.nothingHere)
+    if (bundles.length === 0) return networkScreen(labels, state.shop, TEXT.nothingHere)
 
     const pages = Math.ceil(bundles.length / PAGE_SIZE)
     const page = Math.min(Math.max(state.page ?? 0, 0), pages - 1)
@@ -107,45 +114,45 @@ function whoScreen(msisdn: string, state: UssdState, notice?: string): Reply {
     )
 }
 
-function confirmScreen(state: UssdState, notice?: string): Reply {
+function confirmScreen(labels: MenuLabels, state: UssdState, notice?: string): Reply {
     return ask(
-        lines(notice, TEXT.confirm(state.network!, state.size!, state.recipient!, state.total!), TEXT.confirmOptions),
+        lines(notice, TEXT.confirm(networkName(labels, 'data', state.network!), state.size!, state.recipient!, state.total!), TEXT.confirmOptions),
         { ...state, step: 'confirm' },
     )
 }
 
-function payScreen(state: UssdState, wallet: Wallet, notice?: string): Reply {
+function payScreen(state: UssdState, wallet: Wallet | null, notice?: string): Reply {
     return ask(
-        lines(notice, TEXT.howToPay(state.total!), TEXT.walletOption(wallet.total, wallet.balance), TEXT.payCancel),
+        lines(notice, TEXT.howToPay(state.total!), wallet && TEXT.walletOption(wallet.total, wallet.balance), TEXT.payCancel),
         { ...state, step: 'pay', walletTotal: undefined },
     )
 }
 
 /** Re-draw the screen a saved state was on, without treating anything as input. */
-async function redraw(msisdn: string, state: UssdState, services: UssdServices): Promise<Reply> {
+async function redraw(msisdn: string, state: UssdState, services: UssdServices, labels: MenuLabels): Promise<Reply> {
     switch (state.step) {
-        case 'bundles': return bundleScreen(msisdn, state, services)
+        case 'bundles': return bundleScreen(msisdn, state, services, labels)
         case 'who': return whoScreen(msisdn, state)
         case 'phone': return ask(TEXT.enterPhone, state)
         // A resumed payment goes back to confirm with a fresh price, never straight to payment.
         case 'confirm':
         case 'pay':
-            return quoteAndConfirm(msisdn, state, state.recipient!, services)
-        default: return homeScreen(state.shop)
+            return quoteAndConfirm(msisdn, state, state.recipient!, services, labels)
+        default: return homeScreen(labels, state.shop)
     }
 }
 
-async function quoteAndConfirm(msisdn: string, state: UssdState, recipient: string, services: UssdServices): Promise<Reply> {
+async function quoteAndConfirm(msisdn: string, state: UssdState, recipient: string, services: UssdServices, labels: MenuLabels): Promise<Reply> {
     const quote = await services.quote(msisdn, state.packageId!, recipient, state.shop)
-    if (!quote) return networkScreen(state.shop, TEXT.nothingHere)
-    return confirmScreen({ ...state, recipient, size: quote.size, total: quote.total })
+    if (!quote) return networkScreen(labels, state.shop, TEXT.nothingHere)
+    return confirmScreen(labels, { ...state, recipient, size: quote.size, total: quote.total })
 }
 
-async function acceptRecipient(msisdn: string, state: UssdState, recipient: string, services: UssdServices): Promise<Reply> {
+async function acceptRecipient(msisdn: string, state: UssdState, recipient: string, services: UssdServices, labels: MenuLabels): Promise<Reply> {
     const retry = (message: string) => ask(message, { ...state, step: 'phone' as const })
     if (!checkRecipientNetwork(recipient, state.network!).ok) return retry(TEXT.wrongNetwork)
     if (await services.isBlacklisted(recipient)) return retry(TEXT.blockedPhone)
-    return quoteAndConfirm(msisdn, state, recipient, services)
+    return quoteAndConfirm(msisdn, state, recipient, services, labels)
 }
 
 async function submit(msisdn: string, state: UssdState, services: UssdServices, method: 'momo' | 'wallet'): Promise<Reply> {
@@ -175,21 +182,21 @@ export async function start(
     services: UssdServices,
     opts: { shopCode?: string; saved?: UssdState | null } = {},
 ): Promise<Reply> {
-    const { enabled, shopCodeRequired } = await services.settings()
+    const { enabled, shopCodeRequired, labels } = await services.settings()
     if (!enabled) return done(TEXT.unavailable)
 
     if (opts.shopCode) {
         const shop = await services.findShop(opts.shopCode)
-        return shop ? homeScreen(shop) : ask(TEXT.badShopCode, { step: 'code' })
+        return shop ? homeScreen(labels, shop) : ask(TEXT.badShopCode, { step: 'code' })
     }
     if (opts.saved) return ask(TEXT.resume, { step: 'resume', saved: opts.saved })
     if (shopCodeRequired && !(await services.isMember(msisdn))) return ask(TEXT.enterShopCode, { step: 'code' })
-    return homeScreen()
+    return homeScreen(labels)
 }
 
 /** One key press in an open session. */
 export async function advance(msisdn: string, state: UssdState, input: string, services: UssdServices): Promise<Reply> {
-    const { enabled, shopCodeRequired } = await services.settings()
+    const { enabled, shopCodeRequired, labels } = await services.settings()
     if (!enabled) return done(TEXT.unavailable)
 
     const choice = input.trim()
@@ -205,43 +212,43 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             if (choice !== '1' || !state.saved) return ask(lines(TEXT.invalid, TEXT.resume), state)
             const saved = state.saved
             if (!saved.shop && shopCodeRequired && !(await services.isMember(msisdn))) return start(msisdn, services)
-            return redraw(msisdn, saved, services)
+            return redraw(msisdn, saved, services, labels)
         }
 
         case 'code': {
             if (choice === '0') return done(TEXT.goodbye)
             const shop = await services.findShop(choice)
-            return shop ? homeScreen(shop) : ask(TEXT.badShopCode, state)
+            return shop ? homeScreen(labels, shop) : ask(TEXT.badShopCode, state)
         }
 
         case 'home':
             if (choice === '0') return done(TEXT.goodbye)
-            return choice === '1' ? networkScreen(state.shop) : homeScreen(state.shop, TEXT.invalid)
+            return choice === '1' ? networkScreen(labels, state.shop) : homeScreen(labels, state.shop, TEXT.invalid)
 
         case 'network': {
-            if (choice === '0') return homeScreen(state.shop)
+            if (choice === '0') return homeScreen(labels, state.shop)
             const network = /^[1-9]$/.test(choice) ? DATA_NETWORKS[Number(choice) - 1] : undefined
-            if (!network) return networkScreen(state.shop, TEXT.invalid)
-            return bundleScreen(msisdn, { step: 'bundles', shop: state.shop, network, page: 0 }, services)
+            if (!network) return networkScreen(labels, state.shop, TEXT.invalid)
+            return bundleScreen(msisdn, { step: 'bundles', shop: state.shop, network, page: 0 }, services, labels)
         }
 
         case 'bundles': {
             if (choice === '0') {
                 return (state.page ?? 0) > 0
-                    ? bundleScreen(msisdn, { ...state, page: state.page! - 1 }, services)
-                    : networkScreen(state.shop)
+                    ? bundleScreen(msisdn, { ...state, page: state.page! - 1 }, services, labels)
+                    : networkScreen(labels, state.shop)
             }
             // Resolve against the list the caller actually saw, never by position in a fresh query.
             const picked = state.options?.[choice]
-            if (!picked) return bundleScreen(msisdn, state, services, TEXT.invalid)
-            if (picked === 'more') return bundleScreen(msisdn, { ...state, page: (state.page ?? 0) + 1 }, services)
+            if (!picked) return bundleScreen(msisdn, state, services, labels, TEXT.invalid)
+            if (picked === 'more') return bundleScreen(msisdn, { ...state, page: (state.page ?? 0) + 1 }, services, labels)
             return whoScreen(msisdn, { step: 'who', shop: state.shop, network: state.network, page: state.page, packageId: picked })
         }
 
         case 'who':
-            if (choice === '0') return bundleScreen(msisdn, state, services)
+            if (choice === '0') return bundleScreen(msisdn, state, services, labels)
             // "Me" always comes from the gateway's number for this request, never from saved state.
-            if (choice === '1') return acceptRecipient(msisdn, state, msisdn, services)
+            if (choice === '1') return acceptRecipient(msisdn, state, msisdn, services, labels)
             if (choice === '2') return ask(TEXT.enterPhone, { ...state, step: 'phone' })
             return whoScreen(msisdn, state, TEXT.invalid)
 
@@ -249,28 +256,28 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             if (choice === '0') return whoScreen(msisdn, state)
             const phone = validateGhanaianPhone(choice)
             if (!phone.isValid) return ask(TEXT.badPhone, state)
-            return acceptRecipient(msisdn, state, phone.normalizedNumber, services)
+            return acceptRecipient(msisdn, state, phone.normalizedNumber, services, labels)
         }
 
         case 'confirm': {
             if (choice === '0') return done(TEXT.cancelled)
-            if (choice !== '1') return confirmScreen(state, TEXT.invalid)
+            if (choice !== '1') return confirmScreen(labels, state, TEXT.invalid)
             // The price or stock may have changed since the screen was drawn (or saved).
             const quote = await services.quote(msisdn, state.packageId!, state.recipient!, state.shop)
             if (!quote) return done(TEXT.unavailable)
-            if (Math.abs(quote.total - state.total!) >= 0.005) return confirmScreen({ ...state, total: quote.total })
+            if (Math.abs(quote.total - state.total!) >= 0.005) return confirmScreen(labels, { ...state, total: quote.total })
             // Wallet payment is for direct sales: a shop sale is settled by the storefront processor.
-            const wallet = state.shop ? null : await services.wallet(msisdn, state.packageId!)
+            // A wallet that cannot cover the price is not offered at all.
+            const wallet = state.shop ? null : usableWallet(await services.wallet(msisdn, state.packageId!))
             return wallet ? payScreen(state, wallet) : submit(msisdn, state, services, 'momo')
         }
 
         case 'pay': {
             if (choice === '0') return done(TEXT.cancelled)
             if (choice === '1') return submit(msisdn, state, services, 'momo')
-            const wallet = state.shop ? null : await services.wallet(msisdn, state.packageId!)
-            if (!wallet) return done(TEXT.error)
-            if (choice !== '2') return payScreen(state, wallet, TEXT.invalid)
-            if (wallet.balance < wallet.total) return payScreen(state, wallet, TEXT.lowBalance)
+            const wallet = state.shop ? null : usableWallet(await services.wallet(msisdn, state.packageId!))
+            // The balance may have dropped since the screen was drawn: show Mobile Money only.
+            if (choice !== '2' || !wallet) return payScreen(state, wallet, TEXT.invalid)
             // The server re-prices and re-checks the balance when it takes the money.
             return submit(msisdn, { ...state, walletTotal: wallet.total }, services, 'wallet')
         }
