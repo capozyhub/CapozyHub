@@ -8,9 +8,18 @@
 import { DATA_NETWORKS } from '@/lib/network-stock'
 import { checkRecipientNetwork, validateGhanaianPhone } from '@/lib/phone-validation'
 import { TEXT, amountLabel, shopLabel, sizeLabel } from './labels'
-import { networkName, productName, type MenuLabels } from './menu-labels'
+import { networkName, productName, visibleProducts, type Audience, type MenuLabels, type Product } from './menu-labels'
 
 export const PAGE_SIZE = 5
+
+/** The products this menu can sell today. A product is listed only when it is here AND not hidden. */
+export const MENU_PRODUCTS: readonly Product[] = ['data']
+
+const audienceOf = (shop?: ShopRef): Audience => (shop ? 'shop' : 'normal')
+
+/** Every step past the home screen belongs to data, the only product on the menu so far. */
+const PRODUCT_STEPS: readonly Step[] = ['network', 'bundles', 'who', 'phone', 'confirm', 'pay']
+const dataIsOff = (labels: MenuLabels, shop?: ShopRef) => !visibleProducts(labels, audienceOf(shop), MENU_PRODUCTS).includes('data')
 
 export type Step = 'resume' | 'code' | 'home' | 'network' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay'
 
@@ -70,9 +79,19 @@ const usableWallet = (wallet: Wallet | null): Wallet | null => (wallet && wallet
 // ── Screens ──────────────────────────────────────────────────────────────────
 
 function homeScreen(labels: MenuLabels, shop?: ShopRef, notice?: string): Reply {
+    const products = visibleProducts(labels, audienceOf(shop), MENU_PRODUCTS)
+    // Everything switched off for this audience: there is nothing to offer.
+    if (products.length === 0) return done(TEXT.unavailable)
+    // The number -> product map is saved with the screen, like the bundle list, so a pick means
+    // what the caller saw. It is checked against the settings again when the pick arrives.
+    const options: Record<string, string> = {}
+    const rows = products.map((p, i) => {
+        options[String(i + 1)] = p
+        return `${i + 1}. ${productName(labels, p)}`
+    })
     return ask(
-        lines(notice, shop ? shopLabel(shop.name, labels) : TEXT.welcome, `1. ${productName(labels, 'data')}`, TEXT.exit),
-        { step: 'home', shop },
+        lines(notice, shop ? shopLabel(shop.name, labels) : TEXT.welcome, ...rows, TEXT.exit),
+        { step: 'home', shop, options },
     )
 }
 
@@ -201,6 +220,12 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
 
     const choice = input.trim()
 
+    // A product switched off since this session began (or a saved session resumed after) is not
+    // reachable: every step past the home screen belongs to data, so send them home.
+    if (PRODUCT_STEPS.includes(state.step) && dataIsOff(labels, state.shop)) {
+        return homeScreen(labels, state.shop, TEXT.nothingHere)
+    }
+
     // The storefront gate: with it on, a non-member only ever sees a shop's menu.
     if (!state.shop && !['code', 'resume'].includes(state.step) && shopCodeRequired && !(await services.isMember(msisdn))) {
         return ask(TEXT.enterShopCode, { step: 'code' })
@@ -212,6 +237,8 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             if (choice !== '1' || !state.saved) return ask(lines(TEXT.invalid, TEXT.resume), state)
             const saved = state.saved
             if (!saved.shop && shopCodeRequired && !(await services.isMember(msisdn))) return start(msisdn, services)
+            // The product may have been switched off since the session was interrupted.
+            if (PRODUCT_STEPS.includes(saved.step) && dataIsOff(labels, saved.shop)) return homeScreen(labels, saved.shop, TEXT.nothingHere)
             return redraw(msisdn, saved, services, labels)
         }
 
@@ -221,9 +248,16 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             return shop ? homeScreen(labels, shop) : ask(TEXT.badShopCode, state)
         }
 
-        case 'home':
+        case 'home': {
             if (choice === '0') return done(TEXT.goodbye)
-            return choice === '1' ? networkScreen(labels, state.shop) : homeScreen(labels, state.shop, TEXT.invalid)
+            // A home screen saved before the menu was numbered by product has no map: it only ever had "1".
+            const product = (state.options ? state.options[choice] : choice === '1' ? 'data' : undefined) as Product | undefined
+            // Only a product that is still on the menu can be opened.
+            if (!product || !visibleProducts(labels, audienceOf(state.shop), MENU_PRODUCTS).includes(product)) {
+                return homeScreen(labels, state.shop, TEXT.invalid)
+            }
+            return networkScreen(labels, state.shop)
+        }
 
         case 'network': {
             if (choice === '0') return homeScreen(labels, state.shop)

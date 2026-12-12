@@ -5,11 +5,11 @@ import { createServerClient } from '@/lib/supabase'
 import { menuLabelsProblem } from '@/lib/ussd/labels'
 import {
     DEFAULT_NETWORK_LABELS, DEFAULT_PRODUCT_LABELS, MENU_NETWORKS, NETWORK_MAX, PRODUCTS, PRODUCT_MAX, SHARED,
-    cleanName, nameProblem, rowsToMenuLabels,
+    cleanName, nameProblem, parseHidden, rowsToMenuLabels, serializeHidden,
 } from '@/lib/ussd/menu-labels'
 
 /** Admin-only USSD controls: switches, fees, menu names, and payments to chase. Which packages are sold follows the Packages page. */
-const SETTING_KEYS = ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent', 'ussd_shop_activation_fee', 'ussd_share_network_names'] as const
+const SETTING_KEYS = ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent', 'ussd_shop_activation_fee', 'ussd_share_network_names', 'ussd_hidden_products_normal', 'ussd_hidden_products_shop'] as const
 
 const patchSchema = z.union([
     z.object({
@@ -23,6 +23,8 @@ const patchSchema = z.union([
     z.object({
         menuNames: z.object({
             share: z.boolean(),
+            // Products switched off, for callers on the general menu and for callers on a shop's menu.
+            hidden: z.object({ normal: z.array(z.enum(PRODUCTS)).max(4), shop: z.array(z.enum(PRODUCTS)).max(4) }).strict(),
             // Every name the admin set. A missing or empty one means the default.
             rows: z.array(z.object({ scope: z.string().max(10), network: z.string().max(12), label: z.string().max(60) }).strict()).max(40),
         }).strict(),
@@ -48,6 +50,10 @@ export async function GET() {
         payments: payments.data,
         menuNames: {
             share: String((settings.data ?? []).find((r: any) => r.key === 'ussd_share_network_names')?.value) !== 'false',
+            hidden: {
+                normal: parseHidden((settings.data ?? []).find((r: any) => r.key === 'ussd_hidden_products_normal')?.value),
+                shop: parseHidden((settings.data ?? []).find((r: any) => r.key === 'ussd_hidden_products_shop')?.value),
+            },
             rows: labelRows.data ?? [],
             defaults: { products: DEFAULT_PRODUCT_LABELS, networks: DEFAULT_NETWORK_LABELS },
             limits: { product: PRODUCT_MAX, network: NETWORK_MAX },
@@ -70,8 +76,13 @@ export async function PATCH(request: NextRequest) {
         if ('error' in checked) return NextResponse.json({ error: checked.error }, { status: 400 })
         const { error: rowsError } = await db.rpc('replace_ussd_menu_labels', { p_rows: checked.rows })
         if (rowsError) return NextResponse.json({ error: 'Could not save the names' }, { status: 500 })
-        const { error } = await db.from('admin_settings').upsert({ key: 'ussd_share_network_names', value: String(parsed.data.menuNames.share), updated_at: new Date().toISOString() }, { onConflict: 'key' })
-        if (error) return NextResponse.json({ error: 'Names saved, but the sharing switch was not' }, { status: 500 })
+        const now = new Date().toISOString()
+        const { error } = await db.from('admin_settings').upsert([
+            { key: 'ussd_share_network_names', value: String(parsed.data.menuNames.share), updated_at: now },
+            { key: 'ussd_hidden_products_normal', value: serializeHidden(parsed.data.menuNames.hidden.normal), updated_at: now },
+            { key: 'ussd_hidden_products_shop', value: serializeHidden(parsed.data.menuNames.hidden.shop), updated_at: now },
+        ], { onConflict: 'key' })
+        if (error) return NextResponse.json({ error: 'Names saved, but the sharing and visibility switches were not' }, { status: 500 })
     } else {
         const rows = Object.entries(parsed.data.settings).map(([key, value]) => ({ key, value: String(value), updated_at: new Date().toISOString() }))
         if (rows.length === 0) return NextResponse.json({ error: 'Nothing to save' }, { status: 400 })

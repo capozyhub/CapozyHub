@@ -40,15 +40,36 @@ export const DEFAULT_NETWORK_LABELS: Record<string, string> = {
 export const FORBIDDEN_ON_SCREEN = /MTN|Telecel|Voda|Airtel|Tigo|iShare|BigTime|\bAT-|data|bundle|\d\s*[GM]B\b|\bGB\b|GH₵/i
 const SAFE_CHARACTERS = /^[A-Za-z0-9 &+\-.,'!?()]+$/
 
+/** Who is looking at the menu: a caller on the general menu, or one who came in through a shop code. */
+export type Audience = 'normal' | 'shop'
+export const AUDIENCES: readonly Audience[] = ['normal', 'shop']
+
 export interface MenuLabels {
     /** True: every product uses the shared network names. */
     share: boolean
     products: Partial<Record<Product, string>>
     /** Keyed `${scope}|${network}`. */
     networks: Record<string, string>
+    /** Products the admin has switched off, per audience. A hidden product is not on the menu. */
+    hidden: Record<Audience, Product[]>
 }
 
-export const DEFAULT_MENU_LABELS: MenuLabels = { share: true, products: {}, networks: {} }
+export const DEFAULT_MENU_LABELS: MenuLabels = { share: true, products: {}, networks: {}, hidden: { normal: [], shop: [] } }
+
+/** The saved comma-separated list (or an array) as known products only, in menu order. */
+export function parseHidden(raw: unknown): Product[] {
+    const items = Array.isArray(raw) ? raw.map(String) : String(raw ?? '').split(',')
+    const wanted = new Set(items.map(s => s.trim()))
+    return PRODUCTS.filter(p => wanted.has(p))
+}
+
+export const serializeHidden = (products: readonly Product[]) => parseHidden([...products]).join(',')
+
+/** The products to list for this audience: the ones the menu can sell, minus the hidden ones. */
+export function visibleProducts(labels: MenuLabels, audience: Audience, available: readonly Product[]): Product[] {
+    const hidden = new Set(labels.hidden[audience])
+    return available.filter(p => !hidden.has(p))
+}
 
 export const networkKey = (scope: Scope, network: string) => `${scope}|${network}`
 
@@ -75,8 +96,8 @@ export function nameProblem(text: string, max: number): string | null {
 export interface MenuLabelRow { scope: string; network: string; label: string }
 
 /** Database rows to the lookup the menus use. Rows for unknown scopes are ignored. */
-export function rowsToMenuLabels(share: boolean, rows: MenuLabelRow[]): MenuLabels {
-    const labels: MenuLabels = { share, products: {}, networks: {} }
+export function rowsToMenuLabels(share: boolean, rows: MenuLabelRow[], hidden: Partial<Record<Audience, unknown>> = {}): MenuLabels {
+    const labels: MenuLabels = { share, products: {}, networks: {}, hidden: { normal: parseHidden(hidden.normal), shop: parseHidden(hidden.shop) } }
     for (const row of rows) {
         const label = cleanName(String(row.label ?? ''))
         if (!label) continue

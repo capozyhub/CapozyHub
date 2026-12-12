@@ -13,6 +13,10 @@ export type AdminUserAction =
     | 'reset_password'
     | 'view_momo_details'
     | 'afa_status_change'
+    | 'ussd_shop_code_change'
+    | 'ussd_shop_code_rotate'
+    | 'ussd_shop_disable'
+    | 'ussd_shop_enable'
 
 export async function logAdminAction(
     supabaseAdmin: SupabaseClient,

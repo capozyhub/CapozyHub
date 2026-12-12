@@ -7,7 +7,7 @@ import { advance, start, type Purchase, type UssdServices, type UssdState, type 
 import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
 import { pickMomoPrice } from '../lib/ussd/pricing'
 import { TEXT, menuLabelsProblem, shopLabel, sizeLabel } from '../lib/ussd/labels'
-import { DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, PRODUCTS, nameProblem, networkName, productName, rowsToMenuLabels } from '../lib/ussd/menu-labels'
+import { DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, PRODUCTS, nameProblem, networkName, parseHidden, productName, rowsToMenuLabels, serializeHidden } from '../lib/ussd/menu-labels'
 import { DATA_NETWORKS } from '../lib/network-stock'
 
 /** Words Uzo does not permit on screen. */
@@ -207,8 +207,57 @@ async function main() {
         // Shop names use the admin's network name, and the shop screen carries it.
         assert.equal(shopLabel('MTN Deals', custom), 'Gold Deals')
     }
+    // Hiding a product: separate switches for the main menu and for shop menus.
+    {
+        const hide = (normal: string[], shop: string[]) => fakes({
+            settings: async () => ({ enabled: true, shopCodeRequired: false, labels: rowsToMenuLabels(true, [], { normal, shop }) }),
+        }).services
+
+        // Visible by default, and the home screen numbers what is shown.
+        assert.deepEqual(parseHidden(''), [])
+        assert.deepEqual(parseHidden(' afa , data ,nope'), ['data', 'afa'])
+        assert.deepEqual(parseHidden(['airtime', 'bogus']), ['airtime'])
+        assert.equal(serializeHidden(['afa', 'data']), 'data,afa')
+        const open = await start(ME, fakes().services)
+        assert.match(open.message, /1\. Buy a package/)
+        assert.deepEqual(open.state!.options, { '1': 'data' })
+
+        // Hidden on the main menu only: the main menu has nothing to offer, a shop menu still works.
+        const mainOff = hide(['data'], [])
+        assert.equal((await start(ME, mainOff)).end, true)
+        const shopHome = await start(ME, mainOff, { shopCode: 'AB12' })
+        assert.equal(shopHome.end, false)
+        assert.match(shopHome.message, /1\. Buy a package/)
+
+        // Hidden on shop menus only: the reverse.
+        const shopOff = hide([], ['data'])
+        assert.equal((await start(ME, shopOff, { shopCode: 'AB12' })).end, true)
+        assert.equal((await start(ME, shopOff)).end, false)
+
+        // Switched off while a caller is already inside: the next key press cannot continue.
+        const inside = await start(ME, fakes().services)
+        const network = await advance(ME, inside.state!, '1', fakes().services)
+        assert.equal(network.state!.step, 'network')
+        const afterHide = await advance(ME, network.state!, '1', mainOff)
+        assert.equal(afterHide.end, true, 'a hidden product cannot be reached from an open session')
+
+        // A saved session on a hidden product does not resume into it, and charges nothing.
+        {
+            const { services, paid } = fakes({ settings: mainOff.settings })
+            const saved: UssdState = { step: 'pay', network: 'MTN', packageId: 'p1', recipient: ME, total: 5, size: '1GB' }
+            const resumed = await advance(ME, (await start(ME, services, { saved })).state!, '1', services)
+            assert.equal(resumed.end, true)
+            assert.equal(paid.length, 0)
+        }
+
+        // A home pick the caller was never shown is refused.
+        const home = await start(ME, fakes().services)
+        const bad = await advance(ME, { ...home.state!, options: {} }, '1', fakes().services)
+        assert.equal(bad.state!.step, 'home')
+        assert.match(bad.message, /Invalid choice/)
+    }
     // Uzo's wire format.
-    const parsed = parseUzoRequest({ sessionID: '123', msisdn: '+233241234567', ussdServiceOp: '1', ussdString: '*426*153*AB12#', code: '*426*153#', network: '01' })
+    const parsed =parseUzoRequest({ sessionID: '123', msisdn: '+233241234567', ussdServiceOp: '1', ussdString: '*426*153*AB12#', code: '*426*153#', network: '01' })
     assert.deepEqual([parsed?.kind, parsed?.msisdn, parsed?.shopCode], ['start', ME, 'AB12'])
     assert.equal(parseUzoRequest({ sessionID: '123', msisdn: '+233241234567', ussdServiceOp: '30' })?.kind, 'end')
     assert.equal(parseUzoRequest({ sessionID: '123', msisdn: 'nope', ussdServiceOp: '1' }), null)

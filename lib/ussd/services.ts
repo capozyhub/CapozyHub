@@ -61,7 +61,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         const { data, error } = await db
             .from('admin_settings')
             .select('key, value')
-            .in('key', ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent', 'ussd_share_network_names'])
+            .in('key', ['ussd_enabled', 'ussd_storefront_mode', 'ussd_fee_percent', 'ussd_share_network_names', 'ussd_hidden_products_normal', 'ussd_hidden_products_shop'])
         if (error) throw new Error(`USSD settings unavailable: ${error.message}`)
         settingsCache = Object.fromEntries((data ?? []).map((r: any) => [r.key, r.value]))
         return settingsCache!
@@ -74,7 +74,10 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         const settings = await allSettings()
         const { data, error } = await db.from('ussd_menu_labels').select('scope, network, label')
         if (error) console.error('[USSD] menu names unavailable, using defaults:', error.message)
-        labelsCache = rowsToMenuLabels(String(settings.ussd_share_network_names) !== 'false', error ? [] : data ?? [])
+        labelsCache = rowsToMenuLabels(String(settings.ussd_share_network_names) !== 'false', error ? [] : data ?? [], {
+            normal: settings.ussd_hidden_products_normal,
+            shop: settings.ussd_hidden_products_shop,
+        })
         return labelsCache
     }
 
@@ -149,9 +152,19 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         return data as any
     }
 
+    /**
+     * A shop code an admin has switched off must stop selling at once, including in a session that
+     * was already open or one resumed later, so this is checked when pricing and when charging.
+     */
+    async function shopIsOpen(shopId: string): Promise<boolean> {
+        // The same conditions findShop needs to let a code in.
+        const { data } = await db.from('shop_profiles').select('ussd_active, is_active, approval_status').eq('id', shopId).maybeSingle()
+        return data?.ussd_active === true && data?.is_active === true && data?.approval_status === 'approved'
+    }
+
     const shopCheckout = (shop: ShopRef, packageId: string, recipient: string) =>
         // channel 'ussd' adds the admin's USSD fee, so the quote and the charge match the list.
-        computeShopCheckout(db, { shopSlug: shop.slug, packageId, guestPhone: recipient, orderType: 'data', channel: 'ussd' } as any)
+        computeShopCheckout(db, { shopSlug: shop.slug, packageId, guestPhone: recipient, orderType: 'data' } as any, { channel: 'ussd' })
 
     /** The package of a direct sale, if it can still be sold. */
     async function sellable(packageId: string) {
@@ -218,6 +231,8 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         async listBundles(msisdn, network, shop) {
             let oos = await getAdminOOSNetworks(db)
             if (shop) {
+                // A shop switched off since the caller got in has nothing to show.
+                if (!(await shopIsOpen(shop.id))) return []
                 const { data } = await db.from('shop_profiles').select('oos_networks').eq('id', shop.id).maybeSingle()
                 oos = mergeOOS(oos, data?.oos_networks)
             }
@@ -259,6 +274,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
 
         async quote(msisdn, packageId, recipient, shop) {
             if (shop) {
+                if (!(await shopIsOpen(shop.id))) return null
                 const pkg = await loadPackage(packageId)
                 if (!pkg) return null
                 const checkout = await shopCheckout(shop, packageId, recipient)
@@ -302,6 +318,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             if (!wallet.ok) return { ok: false, message: TEXT.error }
 
             if (purchase.shop) {
+                if (!(await shopIsOpen(purchase.shop.id))) return { ok: false, message: TEXT.unavailable }
                 const checkout = await shopCheckout(purchase.shop, purchase.packageId, purchase.recipient)
                 if (!checkout.ok || money(checkout.totalAmountPesewas / 100) !== purchase.total) return { ok: false, message: TEXT.unavailable }
                 const { shop } = checkout
