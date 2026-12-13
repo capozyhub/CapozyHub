@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
         const supabase = createServerClient()
         const { data, error } = await supabase
             .from('shop_profiles')
-            .select('shop_name, logo_url, owner_phone, owner_email, whatsapp_number, brand_color, is_active, approval_status, ussd_code, ussd_active')
+            .select('shop_name, logo_url, owner_phone, owner_email, whatsapp_number, brand_color, is_active, approval_status')
             .eq('shop_slug', slug)
             .single()
 

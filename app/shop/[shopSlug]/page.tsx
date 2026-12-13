@@ -65,7 +65,7 @@ export default async function ShopPage({ params }: Props) {
     // Fetch shop — include pricing_status so we can show Under Review state
     const { data: shop } = await (supabase
         .from('shop_profiles')
-        .select('id, shop_name, shop_slug, description, owner_phone, owner_email, whatsapp_number, logo_url, community_link, divider_style, brand_color, brand_accent, approval_status, pricing_status, is_active, owner_id, airtime_fee_mtn, airtime_fee_telecel, airtime_fee_at, mashup_fee_percent, results_checker_markup_customer, ussd_code, ussd_active, oos_networks, utilities_enabled, afa_selling_price, paystack_fee_percent')
+        .select('id, shop_name, shop_slug, description, owner_phone, owner_email, whatsapp_number, logo_url, community_link, divider_style, brand_color, brand_accent, approval_status, pricing_status, is_active, owner_id, airtime_fee_mtn, airtime_fee_telecel, airtime_fee_at, mashup_fee_percent, results_checker_markup_customer, oos_networks, utilities_enabled, afa_selling_price, paystack_fee_percent')
         .eq('shop_slug', shopSlug)
         .single() as any)
 
