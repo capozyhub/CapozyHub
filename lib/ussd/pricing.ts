@@ -15,3 +15,10 @@ export interface RolePrice {
 export function pickMomoPrice(publicPrice: number, own: RolePrice | null): RolePrice {
     return own && own.base <= publicPrice ? own : { base: publicPrice, role: 'customer', recruiter: null }
 }
+
+/**
+ * Special MTN Mashup is its own product with its own switch and manual fulfilment. It must never
+ * appear in the USSD package list, whatever its availability flag says.
+ */
+export const isUssdPackage = (pkg: { category?: string | null } | null | undefined): boolean =>
+    !!pkg && pkg.category !== 'mtn_mashup'

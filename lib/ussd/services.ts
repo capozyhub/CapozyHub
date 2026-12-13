@@ -31,7 +31,7 @@ import { resolveMomoWallet } from '@/lib/momo-wallet'
 import { TEXT } from './labels'
 import { storefrontGateOn } from './gate'
 import { rowsToMenuLabels, type MenuLabels } from './menu-labels'
-import { pickMomoPrice, type RolePrice } from './pricing'
+import { isUssdPackage, pickMomoPrice, type RolePrice } from './pricing'
 import type { Purchase, ShopRef, UssdServices } from './engine'
 
 /** How long a charge waits for its code, and how many wrong codes are allowed. */
@@ -154,7 +154,8 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             .eq('id', packageId)
             .eq('is_available', true)
             .maybeSingle()
-        return data as any
+        // A mashup package id from a stale screen can never be priced or sold here.
+        return isUssdPackage(data) ? (data as any) : null
     }
 
     /**
@@ -266,13 +267,15 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             }
             if (isNetworkOOS(oos, network)) return []
 
-            const { data: packages } = await db
+            let { data: packages } = await db
                 .from('data_packages')
                 .select('*')
                 .eq('network', network)
                 .eq('is_available', true)
                 .order('sort_order', { ascending: true })
-            if (!packages?.length) return []
+            // Mashup (and anything else that is not a plain package) never goes on this menu.
+            packages = (packages ?? []).filter(isUssdPackage)
+            if (!packages.length) return []
 
             if (shop) {
                 const { data: rows } = await db

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { advance, start, type Purchase, type UssdServices, type UssdState, type Reply } from '../lib/ussd/engine'
 import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
-import { pickMomoPrice } from '../lib/ussd/pricing'
+import { isUssdPackage, pickMomoPrice } from '../lib/ussd/pricing'
 import { storefrontGateOn } from '../lib/ussd/gate'
 import { TEXT, menuLabelsProblem, shopLabel, sizeLabel } from '../lib/ussd/labels'
 import { DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, PRODUCT_NETWORKS, PRODUCTS, nameProblem, networkName, parseHidden, productName, rowsToMenuLabels, serializeHidden } from '../lib/ussd/menu-labels'
@@ -332,6 +332,9 @@ async function main() {
     assert.equal(parseUzoRequest({ sessionID: '123', msisdn: 'nope', ussdServiceOp: '1' }), null)
     assert.equal(uzoReply('x', false).ussdServiceOp, 2)
     assert.equal(uzoReply('x', true).ussdServiceOp, 17)
+
+    // Special MTN Mashup never goes on the USSD menu.
+    assert.deepEqual([{ category: 'data' }, { category: null }, { category: 'mtn_mashup' }, null].map(isUssdPackage), [true, true, false, false])
 
     // Mobile Money takes the dialler's role price, never more than the public price.
     {
