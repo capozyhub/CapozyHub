@@ -8,7 +8,7 @@ import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
 import { isUssdPackage, pickMomoPrice } from '../lib/ussd/pricing'
 import { storefrontGateOn } from '../lib/ussd/gate'
 import { TEXT, menuLabelsProblem, shopLabel, sizeLabel } from '../lib/ussd/labels'
-import { DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, PRODUCT_NETWORKS, PRODUCTS, nameProblem, networkName, parseHidden, productName, rowsToMenuLabels, serializeHidden } from '../lib/ussd/menu-labels'
+import { ADMIN_PRODUCT_NAMES, DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, visibleProducts, PRODUCT_NETWORKS, PRODUCTS, nameProblem, networkName, parseHidden, productName, rowsToMenuLabels, serializeHidden } from '../lib/ussd/menu-labels'
 import { DATA_NETWORKS } from '../lib/network-stock'
 
 /** Words Uzo does not permit on screen. */
@@ -234,6 +234,12 @@ async function main() {
     // Admin menu names: defaults, shared names, limits and screen fit.
     {
         assert.equal(productName(DEFAULT_MENU_LABELS, 'data'), 'Buy a package')
+        // Products the admin has not named are not on the menu; naming one puts it there.
+        assert.deepEqual(visibleProducts(DEFAULT_MENU_LABELS, 'normal', ['data', 'airtime', 'results', 'afa']), ['data'])
+        const named = rowsToMenuLabels(true, [{ scope: 'airtime', network: '', label: 'Credit' }])
+        assert.deepEqual(visibleProducts(named, 'normal', ['data', 'airtime', 'results']), ['data', 'airtime'])
+        assert.equal(ADMIN_PRODUCT_NAMES.afa, 'AFA registration')
+        assert.equal(ADMIN_PRODUCT_NAMES.results, 'Results checker (WAEC / BECE)')
         // Airtime has MTN, Telecel and one AT. It never lists iShare or BigTime.
         assert.deepEqual([...PRODUCT_NETWORKS.airtime], ['MTN', 'Telecel', 'AT'])
         assert.deepEqual([...PRODUCT_NETWORKS.data], ['MTN', 'Telecel', 'AT-iShare', 'AT-BigTime'])

@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { ClayButton, Notice, TextField } from '@/components/auth/fields'
 import { Switch } from '@/components/ui/switch'
-import { MENU_NETWORKS, PRODUCT_NETWORKS, PRODUCTS, SHARED, type Audience, type Product } from '@/lib/ussd/menu-labels'
+import { ADMIN_PRODUCT_NAMES, MENU_NETWORKS, PRODUCT_NETWORKS, PRODUCTS, SHARED, type Audience, type Product } from '@/lib/ussd/menu-labels'
 
 export interface MenuNamesData {
     share: boolean
@@ -16,7 +16,7 @@ export interface MenuNamesData {
 export type MenuNamesSave = { share: boolean; hidden: Record<Audience, Product[]>; rows: MenuNamesData['rows'] }
 
 /** What each product is called on the admin screen. The callers see the names typed below. */
-const PRODUCT_TITLE: Record<Product, string> = { data: 'Packages', airtime: 'Airtime', results: 'Result cards', afa: 'Registration' }
+const PRODUCT_TITLE = ADMIN_PRODUCT_NAMES
 
 const key = (scope: string, network: string) => `${scope}|${network}`
 
@@ -31,7 +31,7 @@ export function MenuNames({ data, saving, onSave }: {
     const start = () => {
         const v: Record<string, string> = {}
         for (const p of PRODUCTS) {
-            v[key(p, '')] = saved.get(key(p, '')) ?? data.defaults.products[p]
+            v[key(p, '')] = saved.get(key(p, '')) ?? data.defaults.products[p] ?? ''
             for (const n of PRODUCT_NETWORKS[p]) v[key(p, n)] = saved.get(key(p, n)) ?? sharedName(n)
         }
         for (const n of MENU_NETWORKS) v[key(SHARED, n)] = sharedName(n)
@@ -66,7 +66,7 @@ export function MenuNames({ data, saving, onSave }: {
             // A name equal to the default is not stored, so the default can still improve later.
             if (label && label !== fallback) rows.push({ scope, network, label })
         }
-        for (const p of PRODUCTS) add(p, '', data.defaults.products[p])
+        for (const p of PRODUCTS) add(p, '', data.defaults.products[p] ?? '')
         for (const n of MENU_NETWORKS) add(SHARED, n, data.defaults.networks[n])
         // Per-product names are kept even while sharing is on, so switching it off brings them back.
         for (const p of PRODUCTS) for (const n of PRODUCT_NETWORKS[p]) add(p, n, values[key(SHARED, n)]?.trim() || data.defaults.networks[n])
@@ -92,7 +92,12 @@ export function MenuNames({ data, saving, onSave }: {
                     <div className="grid gap-4 lg:grid-cols-2">
                         {PRODUCTS.map(p => (
                             <div key={p} className="neu-raised-sm space-y-3 rounded-2xl p-4">
-                                {field(`name-${p}`, PRODUCT_TITLE[p], key(p, ''), data.limits.product)}
+                                <p className="font-semibold">{PRODUCT_TITLE[p]}</p>
+                                <TextField
+                                    id={`name-${p}`} label="Name callers see" value={values[key(p, '')] ?? ''} required={false}
+                                    onChange={v => set(key(p, ''), v, data.limits.product)}
+                                    hint={`${(values[key(p, '')] ?? '').length}/${data.limits.product} characters. ${data.defaults.products[p] ? 'Clear it to use the default.' : 'Write the name callers should see. Until you do, this product is not on the menu.'}`}
+                                />
                                 <label className="flex items-center justify-between gap-4">
                                     <span className="text-sm font-medium">On the main menu</span>
                                     <Switch checked={isShown('normal', p)} disabled={saving} onCheckedChange={v => setShown('normal', p, v)} aria-label={`Show ${PRODUCT_TITLE[p]} on the main menu`} />
@@ -106,7 +111,9 @@ export function MenuNames({ data, saving, onSave }: {
                     </div>
                     {everythingHidden('normal') && <Notice>Every product is off on the main menu, so callers will only see &quot;not available&quot;.</Notice>}
                     {everythingHidden('shop') && <Notice>Every product is off on shop menus, so shop callers will only see &quot;not available&quot;.</Notice>}
-                    <Notice tone="info">Only packages are on the menu today. Switches for the other products take effect when they are added.</Notice>
+                    {PRODUCTS.filter(p => !(values[key(p, '')] ?? '').trim() && !data.defaults.products[p]).map(p => (
+                        <Notice key={p} tone="info">{PRODUCT_TITLE[p]} has no name yet, so callers do not see it. Write one above to show it.</Notice>
+                    ))}
                 </div>
 
                 <label className="neu-raised-sm flex items-center justify-between gap-4 rounded-2xl p-4">

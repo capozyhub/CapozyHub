@@ -39,13 +39,14 @@ export const shopLabel = (name: string, labels: MenuLabels = DEFAULT_MENU_LABELS
  */
 export function menuLabelsProblem(labels: MenuLabels, budget: number = SCREEN_BUDGET): string | null {
     const dup = (names: string[]) => new Set(names.map(n => n.toLowerCase())).size !== names.length
-    const products = PRODUCTS.map(p => productName(labels, p))
+    // Products with no caller name are not on the menu, so they take no room.
+    const products = PRODUCTS.map(p => productName(labels, p)).filter(Boolean)
     if (dup(products)) return 'Two products have the same name.'
     const home = [ 'x'.repeat(SHOP_NAME_MAX), ...products.map((n, i) => `${i + 1}. ${n}`), `${products.length + 1}. ${TEXT.enterCodeOption}`, TEXT.exit ].join('\n')
     if (home.length > budget) return `The first screen would be ${home.length - budget} characters too long. Shorten the product names.`
     for (const product of PRODUCTS) {
-        // Products without a network screen (results, registration) have nothing to check.
-        if (PRODUCT_NETWORKS[product].length === 0) continue
+        // Products without a network screen (results, registration), or not named yet, have nothing to check.
+        if (PRODUCT_NETWORKS[product].length === 0 || !productName(labels, product)) continue
         const names = PRODUCT_NETWORKS[product].map(n => networkName(labels, product, n))
         if (dup(names)) return `Two networks under ${productName(labels, product)} have the same name.`
         const screen = [TEXT.chooseNetwork, ...names.map((n, i) => `${i + 1}. ${n}`), TEXT.back].join('\n')

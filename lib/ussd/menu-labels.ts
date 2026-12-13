@@ -34,11 +34,20 @@ export const SCREEN_BUDGET = 160
 /** The longest shop name the home screen shows (see shopLabel). */
 export const SHOP_NAME_MAX = 30
 
-export const DEFAULT_PRODUCT_LABELS: Record<Product, string> = {
+/** What each product is called to the ADMIN, so the settings say exactly what is being changed. */
+export const ADMIN_PRODUCT_NAMES: Record<Product, string> = {
+    data: 'Data bundles',
+    airtime: 'Airtime',
+    results: 'Results checker (WAEC / BECE)',
+    afa: 'AFA registration',
+}
+
+/**
+ * What callers read, until the admin writes their own. Only data has one (what the menu always
+ * said). The others have none on purpose: a product with no caller name is not on the menu.
+ */
+export const DEFAULT_PRODUCT_LABELS: Partial<Record<Product, string>> = {
     data: 'Buy a package',
-    airtime: 'Top up',
-    results: 'Result card',
-    afa: 'Registration',
 }
 
 export const DEFAULT_NETWORK_LABELS: Record<string, string> = {
@@ -81,7 +90,8 @@ export const serializeHidden = (products: readonly Product[]) => parseHidden([..
 /** The products to list for this audience: the ones the menu can sell, minus the hidden ones. */
 export function visibleProducts(labels: MenuLabels, audience: Audience, available: readonly Product[]): Product[] {
     const hidden = new Set(labels.hidden[audience])
-    return available.filter(p => !hidden.has(p))
+    // A product the admin has not named yet has nothing to show on the screen.
+    return available.filter(p => !hidden.has(p) && productName(labels, p) !== '')
 }
 
 export const networkKey = (scope: Scope, network: string) => `${scope}|${network}`
@@ -89,7 +99,7 @@ export const networkKey = (scope: Scope, network: string) => `${scope}|${network
 const fit = (text: string, max: number) => (text.length > max ? text.slice(0, max).trim() : text)
 
 export function productName(labels: MenuLabels, product: Product): string {
-    return fit(labels.products[product] || DEFAULT_PRODUCT_LABELS[product], PRODUCT_MAX)
+    return fit(labels.products[product] || DEFAULT_PRODUCT_LABELS[product] || '', PRODUCT_MAX)
 }
 
 export function networkName(labels: MenuLabels, product: Product, network: string): string {
