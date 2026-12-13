@@ -36,6 +36,25 @@ const MIN_DEFAULT = 1
 const MAX_DEFAULTS: Record<string, number> = { customer: 500, agent: 1000, dealer: 2000 }
 const FEE_DEFAULTS: Record<string, number> = { customer: 5, agent: 3, dealer: 2 }
 
+/**
+ * The smallest and largest amount one purchase may be, for a role. Used by quoteAirtime and by
+ * anything that needs to tell a buyer the limits before quoting (the USSD amount screen).
+ */
+export function resolveAirtimeLimits(
+    settings: Record<string, string>,
+    role: string,
+    orderType: 'airtime' | 'mashup' = 'airtime',
+): { min: number; max: number } {
+    const num = (raw: string | undefined, fallback: number) => {
+        const parsed = parseFloat(raw ?? '')
+        return Number.isFinite(parsed) ? parsed : fallback
+    }
+    return {
+        min: num(settings[`${orderType}_min_amount_${role}`], orderType === 'mashup' ? 5 : MIN_DEFAULT),
+        max: num(settings[`${orderType}_max_amount_${role}`], MAX_DEFAULTS[role] ?? MAX_DEFAULTS.customer),
+    }
+}
+
 export interface AirtimeQuote {
     /** What the beneficiary receives. */
     airtimeAmount: number
@@ -99,8 +118,7 @@ export function quoteAirtime(params: {
         return { ok: false, reason: 'too_many_decimals', message: PRECISION_ERROR }
     }
 
-    const minAmount = num(settings[`${orderType}_min_amount_${role}`], orderType === 'mashup' ? 5 : MIN_DEFAULT)
-    const maxAmount = num(settings[`${orderType}_max_amount_${role}`], MAX_DEFAULTS[role] ?? MAX_DEFAULTS.customer)
+    const { min: minAmount, max: maxAmount } = resolveAirtimeLimits(settings, role, orderType)
 
     if (amount < minAmount) {
         return { ok: false, reason: 'below_min', message: `Minimum airtime amount is GHS ${minAmount.toFixed(2)}` }

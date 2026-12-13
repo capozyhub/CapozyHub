@@ -28,7 +28,10 @@ import { placeDataOrders } from '@/lib/data-orders/place'
 import { triggerFulfillment } from '@/lib/fulfillment-trigger'
 import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack, resolveShopDataFees, shopDataTotal } from '@/lib/shop-checkout'
 import { resolveMomoWallet } from '@/lib/momo-wallet'
-import { TEXT } from './labels'
+import { AIRTIME_NETWORK_KEY_MAP, quoteAirtime, resolveAirtimeLimits } from '@/lib/airtime-pricing'
+import { placeAirtimeOrder } from '@/lib/data-orders/place-airtime'
+import { sendAdminPushNotification } from '@/lib/push-service'
+import { TEXT, amountLabel } from './labels'
 import { storefrontGateOn } from './gate'
 import { rowsToMenuLabels, type MenuLabels } from './menu-labels'
 import { isUssdPackage, pickMomoPrice, type RolePrice } from './pricing'
@@ -167,6 +170,47 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         const { data } = await db.from('shop_profiles').select('ussd_active, is_active, approval_status').eq('id', shopId).maybeSingle()
         return data?.ussd_active === true && data?.is_active === true && data?.approval_status === 'approved'
     }
+
+    // ── Airtime ──────────────────────────────────────────────────────────────
+    /** Airtime settings for one network, or null for a network airtime does not have. */
+    async function airtimeSettings(network: string): Promise<Record<string, string> | null> {
+        const key = AIRTIME_NETWORK_KEY_MAP[network]
+        if (!key) return null
+        const roles = ['customer', 'agent', 'dealer']
+        const { data, error } = await db
+            .from('admin_settings')
+            .select('key, value')
+            .in('key', [
+                `airtime_enabled_${key}`, 'dashboard_airtime_enabled', 'storefront_airtime_enabled',
+                ...roles.flatMap(r => [`airtime_fee_${key}_${r}`, `airtime_min_amount_${r}`, `airtime_max_amount_${r}`]),
+            ])
+        if (error) throw new Error(`USSD airtime settings unavailable: ${error.message}`)
+        // admin_settings.value is jsonb: always compare as text.
+        return Object.fromEntries((data ?? []).map((r: any) => [r.key, String(r.value)]))
+    }
+
+    /** Airtime is on for this network, on the storefront (shop) or the member side (direct). */
+    const airtimeOn = (settings: Record<string, string>, network: string, shop?: ShopRef) =>
+        settings[`airtime_enabled_${AIRTIME_NETWORK_KEY_MAP[network]}`] !== 'false' &&
+        (shop ? settings.storefront_airtime_enabled !== 'false' : settings.dashboard_airtime_enabled !== 'false')
+
+    /** The role an airtime price is read for: only agent and dealer have their own, expiry applied. */
+    const airtimeRole = (user: Member | null) => {
+        const r = user ? effectiveRoleFromExpiry(user.role as any, user.agent_expires_at, user.dealer_expires_at) : 'customer'
+        return r === 'agent' || r === 'dealer' ? r : 'customer'
+    }
+
+    /** A member's airtime price: the recipient gets exactly `amount`, the member pays the fee on top. */
+    async function memberAirtimeQuote(user: Member | null, network: string, amount: number) {
+        const settings = await airtimeSettings(network)
+        if (!settings || !airtimeOn(settings, network)) return null
+        const role = airtimeRole(user)
+        const result = quoteAirtime({ settings, network, role, amount, useExactAmount: true })
+        return result.ok ? { ...result.quote, role } : null
+    }
+
+    const shopAirtimeCheckout = (shop: ShopRef, network: string, amount: number, recipient: string) =>
+        computeShopCheckout(db, { shopSlug: shop.slug, orderType: 'airtime', network, amount: String(amount), useExactAmount: true, guestPhone: recipient } as any, { channel: 'ussd' })
 
     const shopCheckout = (shop: ShopRef, packageId: string, recipient: string) =>
         // channel 'ussd' adds the admin's USSD fee, so the quote and the charge match the list.
@@ -316,6 +360,35 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             return quote ? { size: String(pkg.size), total: quote.total } : null
         },
 
+        async airtimeLimits(msisdn, network, shop) {
+            const settings = await airtimeSettings(network)
+            if (!settings || !airtimeOn(settings, network, shop)) return null
+            if (shop && !(await shopIsOpen(shop.id))) return null
+            return resolveAirtimeLimits(settings, shop ? 'customer' : airtimeRole(await member(msisdn)))
+        },
+
+        async quoteAirtime(msisdn, network, amount, recipient, shop) {
+            if (shop) {
+                if (!(await shopIsOpen(shop.id))) return null
+                // The shop's own airtime fee and the admin's, exactly as on the storefront.
+                const checkout = await shopAirtimeCheckout(shop, network, amount, recipient)
+                return checkout.ok ? { size: amountLabel(amount), total: money(checkout.totalAmountPesewas / 100) } : null
+            }
+            // No account, no wallet: a direct airtime sale has nothing to price.
+            const user = await member(msisdn)
+            const quote = user && (await memberAirtimeQuote(user, network, amount))
+            return quote ? { size: amountLabel(amount), total: quote.totalPaid } : null
+        },
+
+        async airtimeWallet(msisdn, network, amount) {
+            const user = await member(msisdn)
+            if (!user) return null
+            const quote = await memberAirtimeQuote(user, network, amount)
+            if (!quote) return null
+            const { data: wallet } = await db.from('wallets').select('balance').eq('user_id', user.id).maybeSingle()
+            return wallet ? { balance: Number(wallet.balance), total: quote.totalPaid } : null
+        },
+
         async isBlacklisted(phone) {
             return (await findBlacklistedPhones(db, [phone])).size > 0
         },
@@ -410,7 +483,9 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
 
             if (purchase.shop) {
                 if (!(await shopIsOpen(purchase.shop.id))) return { ok: false, message: TEXT.unavailable }
-                const checkout = await shopCheckout(purchase.shop, purchase.packageId, purchase.recipient)
+                const checkout = purchase.product === 'airtime'
+                    ? await shopAirtimeCheckout(purchase.shop, purchase.network, purchase.amount!, purchase.recipient)
+                    : await shopCheckout(purchase.shop, purchase.packageId, purchase.recipient)
                 if (!checkout.ok || money(checkout.totalAmountPesewas / 100) !== purchase.total) return { ok: false, message: TEXT.unavailable }
                 const { shop } = checkout
                 // SHOP- references are settled by the existing webhook and processShopOrder.
@@ -426,6 +501,8 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 return { ok: true }
             }
 
+            // Direct airtime is paid from a wallet, never by an unlinked Mobile Money charge.
+            if (purchase.product === 'airtime') return { ok: false, message: TEXT.unavailable }
             // The number picks the price only. The sale is not linked to its account: see the top.
             const pkg = await sellable(purchase.packageId)
             const quote = pkg && (await momoQuote(msisdn, pkg))
@@ -455,6 +532,40 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
 
         async payWallet(msisdn, purchase) {
             const user = await member(msisdn)
+
+            if (purchase.product === 'airtime') {
+                // Re-priced here: the screen is never trusted. Delivery is manual, from /admin/airtime.
+                const quote = user && purchase.amount ? await memberAirtimeQuote(user, purchase.network, purchase.amount) : null
+                if (!user || !quote || quote.totalPaid !== purchase.total) return { ok: false, message: TEXT.unavailable }
+                const reference = `USSD-A-${newToken()}`
+                const placed = await placeAirtimeOrder(db, user.id, {
+                    reference_code: reference,
+                    beneficiary_phone: purchase.recipient,
+                    network: purchase.network as 'MTN' | 'Telecel' | 'AT',
+                    type: 'airtime',
+                    bundle_preference: null,
+                    airtime_amount: quote.airtimeAmount,
+                    fee_rate: quote.feeRate,
+                    fee_amount: quote.feeAmount,
+                    total_paid: quote.totalPaid,
+                    use_exact_amount: true,
+                    user_role: quote.role,
+                    source: 'ussd',
+                })
+                if (!placed.ok) {
+                    if (placed.code === 'INSUFFICIENT_BALANCE') return { ok: false, message: TEXT.lowBalance }
+                    if (placed.code === 'RECENT_DUPLICATE' || placed.code === 'REFERENCE_IN_USE') return { ok: false, message: TEXT.alreadyDone }
+                    return { ok: false, message: TEXT.error }
+                }
+                if (placed.duplicate) return { ok: false, message: TEXT.alreadyDone }
+                waitUntil(sendAdminPushNotification({
+                    title: 'New USSD airtime order',
+                    body: `${reference}: GHS ${quote.airtimeAmount.toFixed(2)} ${purchase.network} airtime to deliver.`,
+                    url: '/admin/airtime',
+                }).catch(e => console.error('[USSD] airtime alert failed:', e)))
+                return { ok: true }
+            }
+
             const pkg = user && (await sellable(purchase.packageId))
             const price = pkg && (await memberPrice(user!, pkg))
             if (!user || !price || (await withFee(price.base)) !== purchase.total) return { ok: false, message: TEXT.unavailable }

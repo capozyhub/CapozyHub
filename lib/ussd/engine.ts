@@ -5,23 +5,26 @@
  * Steps: [resume] -> [code] -> home -> network -> bundles -> who -> [phone] -> confirm
  *        -> [pay]
  */
-import { DATA_NETWORKS } from '@/lib/network-stock'
 import { checkRecipientNetwork, validateGhanaianPhone } from '@/lib/phone-validation'
 import { TEXT, amountLabel, shopLabel, sizeLabel } from './labels'
-import { networkName, productName, visibleProducts, type Audience, type MenuLabels, type Product } from './menu-labels'
+import { PRODUCT_NETWORKS, networkName, productName, visibleProducts, type Audience, type MenuLabels, type Product } from './menu-labels'
 
 export const PAGE_SIZE = 5
 
 /** The products this menu can sell today. A product is listed only when it is here AND not hidden. */
-export const MENU_PRODUCTS: readonly Product[] = ['data']
+export const MENU_PRODUCTS: readonly Product[] = ['data', 'airtime']
+
+/** The products a caller can buy with the steps below. */
+export type SellProduct = 'data' | 'airtime'
 
 const audienceOf = (shop?: ShopRef): Audience => (shop ? 'shop' : 'normal')
 
-/** Every step past the home screen belongs to data, the only product on the menu so far. */
-const PRODUCT_STEPS: readonly Step[] = ['network', 'bundles', 'who', 'phone', 'confirm', 'pay']
-const dataIsOff = (labels: MenuLabels, shop?: ShopRef) => !visibleProducts(labels, audienceOf(shop), MENU_PRODUCTS).includes('data')
+/** Every step past the home screen belongs to the product the caller picked (data when none is saved). */
+const PRODUCT_STEPS: readonly Step[] = ['network', 'amount', 'bundles', 'who', 'phone', 'confirm', 'pay']
+const productIsOff = (labels: MenuLabels, product: SellProduct | undefined, shop?: ShopRef) =>
+    !visibleProducts(labels, audienceOf(shop), MENU_PRODUCTS).includes(product ?? 'data')
 
-export type Step = 'resume' | 'code' | 'home' | 'network' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay' | 'otp'
+export type Step = 'resume' | 'code' | 'home' | 'network' | 'amount' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay' | 'otp'
 
 export interface ShopRef { id: string; slug: string; name: string }
 export interface Bundle { id: string; size: string; price: number }
@@ -29,7 +32,11 @@ export interface Bundle { id: string; size: string; price: number }
 export interface UssdState {
     step: Step
     shop?: ShopRef
+    /** What the caller is buying. Missing on older saved states, which were all data. */
+    product?: SellProduct
     network?: string
+    /** Airtime: the amount the caller types, in cedis. */
+    amount?: number
     page?: number
     /** Option number -> package id, saved when the page was rendered. */
     options?: Record<string, string>
@@ -47,7 +54,17 @@ export interface UssdState {
 export interface Quote { size: string; total: number }
 /** `total` is what this account's wallet would be charged. */
 export interface Wallet { balance: number; total: number }
-export type Purchase = { packageId: string; network: string; recipient: string; total: number; shop?: ShopRef }
+export type Purchase = {
+    product: SellProduct
+    /** Empty for airtime, which has no package. */
+    packageId: string
+    network: string
+    recipient: string
+    total: number
+    shop?: ShopRef
+    /** Airtime: what the recipient receives. */
+    amount?: number
+}
 
 export interface UssdServices {
     /** The master switch, the guest storefront switch, and the names the admin gave the menus. */
@@ -59,6 +76,12 @@ export interface UssdServices {
     listBundles(msisdn: string, network: string, shop?: ShopRef): Promise<Bundle[]>
     /** The server's price for exactly this purchase, or null when it cannot be sold. */
     quote(msisdn: string, packageId: string, recipient: string, shop?: ShopRef): Promise<Quote | null>
+    /** The airtime amounts allowed on this network, or null when airtime is off there. */
+    airtimeLimits(msisdn: string, network: string, shop?: ShopRef): Promise<{ min: number; max: number } | null>
+    /** The server's price for this airtime (the recipient gets exactly mount), or null when it cannot be sold. */
+    quoteAirtime(msisdn: string, network: string, amount: number, recipient: string, shop?: ShopRef): Promise<Quote | null>
+    /** The dialler's wallet for this airtime, or null when no account of theirs can pay here. */
+    airtimeWallet(msisdn: string, network: string, amount: number): Promise<Wallet | null>
     isBlacklisted(phone: string): Promise<boolean>
     /** The dialler's wallet for this package, or null when no account of theirs can pay here. */
     wallet(msisdn: string, packageId: string): Promise<Wallet | null>
@@ -110,16 +133,23 @@ function homeScreen(labels: MenuLabels, shop?: ShopRef, notice?: string, otp = f
     )
 }
 
-function networkScreen(labels: MenuLabels, shop?: ShopRef, notice?: string): Reply {
+function networkScreen(labels: MenuLabels, product: SellProduct, shop?: ShopRef, notice?: string): Reply {
     return ask(
-        lines(notice, TEXT.chooseNetwork, ...DATA_NETWORKS.map((n, i) => `${i + 1}. ${networkName(labels, 'data', n)}`), TEXT.back),
-        { step: 'network', shop },
+        lines(notice, TEXT.chooseNetwork, ...PRODUCT_NETWORKS[product].map((n, i) => `${i + 1}. ${networkName(labels, product, n)}`), TEXT.back),
+        { step: 'network', shop, product },
     )
+}
+
+/** Asks for the airtime amount, showing what this network allows. */
+async function amountScreen(msisdn: string, state: UssdState, services: UssdServices, labels: MenuLabels): Promise<Reply> {
+    const limits = await services.airtimeLimits(msisdn, state.network!, state.shop)
+    if (!limits) return networkScreen(labels, 'airtime', state.shop, TEXT.nothingHere)
+    return ask(TEXT.enterAmount(limits.min, limits.max), { ...state, step: 'amount' })
 }
 
 async function bundleScreen(msisdn: string, state: UssdState, services: UssdServices, labels: MenuLabels, notice?: string): Promise<Reply> {
     const bundles = await services.listBundles(msisdn, state.network!, state.shop)
-    if (bundles.length === 0) return networkScreen(labels, state.shop, TEXT.nothingHere)
+    if (bundles.length === 0) return networkScreen(labels, state.product ?? 'data', state.shop, TEXT.nothingHere)
 
     const pages = Math.ceil(bundles.length / PAGE_SIZE)
     const page = Math.min(Math.max(state.page ?? 0, 0), pages - 1)
@@ -150,7 +180,12 @@ function whoScreen(msisdn: string, state: UssdState, notice?: string): Reply {
 
 function confirmScreen(labels: MenuLabels, state: UssdState, notice?: string): Reply {
     return ask(
-        lines(notice, TEXT.confirm(networkName(labels, 'data', state.network!), state.size!, state.recipient!, state.total!), TEXT.confirmOptions),
+        lines(
+            notice,
+            TEXT.confirm(networkName(labels, state.product ?? 'data', state.network!), state.size!, state.recipient!, state.total!),
+            state.product === 'airtime' && !state.shop && TEXT.fromWallet,
+            TEXT.confirmOptions,
+        ),
         { ...state, step: 'confirm' },
     )
 }
@@ -166,6 +201,7 @@ function payScreen(state: UssdState, wallet: Wallet | null, notice?: string): Re
 async function redraw(msisdn: string, state: UssdState, services: UssdServices, labels: MenuLabels): Promise<Reply> {
     switch (state.step) {
         case 'bundles': return bundleScreen(msisdn, state, services, labels)
+        case 'amount': return amountScreen(msisdn, state, services, labels)
         case 'who': return whoScreen(msisdn, state)
         case 'phone': return ask(TEXT.enterPhone, state)
         // A resumed payment goes back to confirm with a fresh price, never straight to payment.
@@ -176,9 +212,15 @@ async function redraw(msisdn: string, state: UssdState, services: UssdServices, 
     }
 }
 
+/** The server's price for what this state is buying, whichever product it is. */
+const quoteFor = (msisdn: string, state: UssdState, recipient: string, services: UssdServices) =>
+    state.product === 'airtime'
+        ? services.quoteAirtime(msisdn, state.network!, state.amount!, recipient, state.shop)
+        : services.quote(msisdn, state.packageId!, recipient, state.shop)
+
 async function quoteAndConfirm(msisdn: string, state: UssdState, recipient: string, services: UssdServices, labels: MenuLabels): Promise<Reply> {
-    const quote = await services.quote(msisdn, state.packageId!, recipient, state.shop)
-    if (!quote) return networkScreen(labels, state.shop, TEXT.nothingHere)
+    const quote = await quoteFor(msisdn, state, recipient, services)
+    if (!quote) return networkScreen(labels, state.product ?? 'data', state.shop, TEXT.nothingHere)
     return confirmScreen(labels, { ...state, recipient, size: quote.size, total: quote.total })
 }
 
@@ -194,7 +236,9 @@ async function submit(msisdn: string, state: UssdState, services: UssdServices, 
     if (await services.isBlacklisted(state.recipient!)) return done(TEXT.unavailable)
     if (!(await services.claimSubmit())) return done(TEXT.alreadyDone)
     const purchase: Purchase = {
-        packageId: state.packageId!,
+        product: state.product ?? 'data',
+        amount: state.amount,
+        packageId: state.packageId ?? '',
         network: state.network!,
         recipient: state.recipient!,
         total: method === 'wallet' ? state.walletTotal! : state.total!,
@@ -242,7 +286,7 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
 
     // A product switched off since this session began (or a saved session resumed after) is not
     // reachable: every step past the home screen belongs to data, so send them home.
-    if (PRODUCT_STEPS.includes(state.step) && dataIsOff(labels, state.shop)) {
+    if (PRODUCT_STEPS.includes(state.step) && productIsOff(labels, state.product, state.shop)) {
         return home(msisdn, services, labels, state.shop, TEXT.nothingHere)
     }
 
@@ -260,7 +304,7 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             // A saved shop session is only resumed while the shop is still open.
             if (saved.shop && !(await services.shopOpen(saved.shop))) return start(msisdn, services)
             // The product may have been switched off since the session was interrupted.
-            if (PRODUCT_STEPS.includes(saved.step) && dataIsOff(labels, saved.shop)) return home(msisdn, services, labels, saved.shop, TEXT.nothingHere)
+            if (PRODUCT_STEPS.includes(saved.step) && productIsOff(labels, saved.product, saved.shop)) return home(msisdn, services, labels, saved.shop, TEXT.nothingHere)
             return redraw(msisdn, saved, services, labels)
         }
 
@@ -281,7 +325,7 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             if (!product || !visibleProducts(labels, audienceOf(state.shop), MENU_PRODUCTS).includes(product)) {
                 return home(msisdn, services, labels, state.shop, TEXT.invalid)
             }
-            return networkScreen(labels, state.shop)
+            return networkScreen(labels, product as SellProduct, state.shop)
         }
 
         case 'otp': {
@@ -300,26 +344,41 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
 
         case 'network': {
             if (choice === '0') return home(msisdn, services, labels, state.shop)
-            const network = /^[1-9]$/.test(choice) ? DATA_NETWORKS[Number(choice) - 1] : undefined
-            if (!network) return networkScreen(labels, state.shop, TEXT.invalid)
-            return bundleScreen(msisdn, { step: 'bundles', shop: state.shop, network, page: 0 }, services, labels)
+            const product = state.product ?? 'data'
+            const network = /^[1-9]$/.test(choice) ? PRODUCT_NETWORKS[product][Number(choice) - 1] : undefined
+            if (!network) return networkScreen(labels, product, state.shop, TEXT.invalid)
+            // A direct airtime sale is paid from a wallet, so tell a caller with no account now, not after a priced screen.
+            if (product === 'airtime' && !state.shop && !(await services.isMember(msisdn))) return done(TEXT.airtimeNeedsWallet)
+            if (product === 'airtime') return amountScreen(msisdn, { step: 'amount', shop: state.shop, product, network }, services, labels)
+            return bundleScreen(msisdn, { step: 'bundles', shop: state.shop, product, network, page: 0 }, services, labels)
+        }
+
+        case 'amount': {
+            if (choice === '0') return networkScreen(labels, 'airtime', state.shop)
+            // Whole cedis or pesewas, never more than two decimals: what is typed is what is charged.
+            if (!/^\d{1,4}(\.\d{1,2})?$/.test(choice)) return ask(TEXT.badAmount, state)
+            const amount = Number(choice)
+            const limits = await services.airtimeLimits(msisdn, state.network!, state.shop)
+            if (!limits) return networkScreen(labels, 'airtime', state.shop, TEXT.nothingHere)
+            if (amount < limits.min || amount > limits.max) return ask(TEXT.amountRange(limits.min, limits.max), state)
+            return whoScreen(msisdn, { ...state, step: 'who', amount })
         }
 
         case 'bundles': {
             if (choice === '0') {
                 return (state.page ?? 0) > 0
                     ? bundleScreen(msisdn, { ...state, page: state.page! - 1 }, services, labels)
-                    : networkScreen(labels, state.shop)
+                    : networkScreen(labels, state.product ?? 'data', state.shop)
             }
             // Resolve against the list the caller actually saw, never by position in a fresh query.
             const picked = state.options?.[choice]
             if (!picked) return bundleScreen(msisdn, state, services, labels, TEXT.invalid)
             if (picked === 'more') return bundleScreen(msisdn, { ...state, page: (state.page ?? 0) + 1 }, services, labels)
-            return whoScreen(msisdn, { step: 'who', shop: state.shop, network: state.network, page: state.page, packageId: picked })
+            return whoScreen(msisdn, { step: 'who', shop: state.shop, product: 'data', network: state.network, page: state.page, packageId: picked })
         }
 
         case 'who':
-            if (choice === '0') return bundleScreen(msisdn, state, services, labels)
+            if (choice === '0') return state.product === 'airtime' ? amountScreen(msisdn, state, services, labels) : bundleScreen(msisdn, state, services, labels)
             // "Me" always comes from the gateway's number for this request, never from saved state.
             if (choice === '1') return acceptRecipient(msisdn, state, msisdn, services, labels)
             if (choice === '2') return ask(TEXT.enterPhone, { ...state, step: 'phone' })
@@ -336,9 +395,17 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             if (choice === '0') return done(TEXT.cancelled)
             if (choice !== '1') return confirmScreen(labels, state, TEXT.invalid)
             // The price or stock may have changed since the screen was drawn (or saved).
-            const quote = await services.quote(msisdn, state.packageId!, state.recipient!, state.shop)
+            const quote = await quoteFor(msisdn, state, state.recipient!, services)
             if (!quote) return done(TEXT.unavailable)
             if (Math.abs(quote.total - state.total!) >= 0.005) return confirmScreen(labels, { ...state, total: quote.total })
+            if (state.product === 'airtime') {
+                // A shop sells airtime for Mobile Money. A direct sale is paid from the member's wallet.
+                if (state.shop) return submit(msisdn, state, services, 'momo')
+                const wallet = await services.airtimeWallet(msisdn, state.network!, state.amount!)
+                if (!wallet) return done(TEXT.airtimeNeedsWallet)
+                if (wallet.balance < wallet.total || Math.abs(wallet.total - state.total!) >= 0.005) return done(TEXT.lowBalance)
+                return submit(msisdn, { ...state, walletTotal: wallet.total }, services, 'wallet')
+            }
             // Wallet payment is for direct sales: a shop sale is settled by the storefront processor.
             // A wallet that cannot cover the price is not offered at all.
             const wallet = state.shop ? null : usableWallet(await services.wallet(msisdn, state.packageId!))

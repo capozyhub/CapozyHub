@@ -280,7 +280,7 @@ export async function computeShopCheckout(db: any, body: ShopCheckoutInput, opti
         const maxAmount = orderType === 'mashup'
             ? parseFloat(settings.mashup_max_amount_customer || '500')
             : parseFloat(settings.airtime_max_amount_customer || '500')
-        if (isNaN(numAmount) || numAmount < minAmount || numAmount > maxAmount) return { ok: false, status: 400, error: 'Invalid airtime amount' }
+        if (isNaN(numAmount) || numAmount <= 0 || numAmount < minAmount || numAmount > maxAmount) return { ok: false, status: 400, error: 'Invalid airtime amount' }
 
         const shopFeeKey = `airtime_fee_${effectiveNetwork.toLowerCase()}`
         const shopFee = orderType === 'mashup' ? resolveMashupShopFee((shop as any).mashup_fee_percent) : parseFloat((shop as any)[shopFeeKey] || 0)

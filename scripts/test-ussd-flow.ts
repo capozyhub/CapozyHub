@@ -24,6 +24,9 @@ function fakes(over: Partial<UssdServices> = {}) {
         settings: async () => ({ enabled: true, shopCodeRequired: false, labels: DEFAULT_MENU_LABELS }),
         isMember: async () => false,
         shopOpen: async () => true,
+        airtimeLimits: async () => ({ min: 1, max: 500 }),
+        quoteAirtime: async (_m, _n, amount) => ({ size: `GHS ${amount.toFixed(2)}`, total: amount + 0.5 }),
+        airtimeWallet: async () => null,
         hasPendingOtp: async () => false,
         submitOtp: async () => 'expired',
         findShop: async code => (code === 'AB12' ? { id: 's1', slug: 'shop', name: 'Ama Shop' } : null),
@@ -160,7 +163,79 @@ async function main() {
         const back = await advance(ME, resume.state as UssdState, '1', closed.services)
         assert.equal(back.state!.step, 'code')
         assert.equal(closed.paid.length, 0)
-    }    // A first-time payer whose charge asked for a code can dial again and type it.
+    }    // Airtime. The admin writes the caller name; until then it is not on the menu.
+    {
+        const named = rowsToMenuLabels(true, [{ scope: 'airtime', network: '', label: 'Credit' }])
+        const withAirtime = { settings: async () => ({ enabled: true, shopCodeRequired: false, labels: named }) }
+
+        // Not named: the home screen has no airtime.
+        assert.doesNotMatch((await start(ME, fakes().services)).message, /2\. /)
+
+        // A shop sells it for Mobile Money; the recipient number is checked against the network.
+        const shopSale = fakes(withAirtime)
+        const home = await start(ME, shopSale.services, { shopCode: 'AB12' })
+        assert.match(home.message, /2\. Credit/)
+        const networks = await press(shopSale.services, home, '2')
+        // Airtime has MTN, Red and AT: no iShare or BigTime.
+        assert.match(networks.message, /1\. Yello\n2\. Red\n3\. AT\n0\. Back/)
+        const prompt = await press(shopSale.services, networks, '1')
+        assert.equal(prompt.state!.step, 'amount')
+        assert.match(prompt.message, /1 to 500/)
+        // Not an amount, too many decimals, and outside the limits: nothing moves forward.
+        for (const bad of ['abc', '5.555', '0.00', '600', '-5']) {
+            assert.equal((await press(shopSale.services, prompt, bad)).state!.step, 'amount', bad)
+        }
+        const who = await press(shopSale.services, prompt, '10')
+        assert.equal(who.state!.step, 'who')
+        const confirm = await press(shopSale.services, who, '1')
+        assert.match(confirm.message, /GHS 10\.00/)
+        assert.match(confirm.message, /GHS 10\.50/)
+        assert.doesNotMatch(confirm.message, /Capozy Wallet/) // a shop sale is Mobile Money
+        const end = await press(shopSale.services, confirm, '1')
+        assert.equal(end.end, true)
+        assert.deepEqual(shopSale.paid.map(p => [p.method, p.purchase.product, p.purchase.amount, p.purchase.total, p.purchase.shop?.id]), [['momo', 'airtime', 10, 10.5, 's1']])
+        // Back from the amount screen returns to the networks; from who, to the amount.
+        assert.equal((await press(shopSale.services, prompt, '0')).state!.step, 'network')
+        assert.equal((await press(shopSale.services, who, '0')).state!.step, 'amount')
+        // Another number on the wrong network is refused, nothing is charged.
+        const other = await press(fakes(withAirtime).services, who, '2', '0201234567')
+        assert.equal(other.state!.step, 'phone')
+
+        // A member buys from the Capozy Wallet. The recipient gets exactly the amount typed.
+        const member = fakes({ ...withAirtime, isMember: async () => true, airtimeWallet: async () => ({ balance: 50, total: 10.5 }) })
+        const mHome = await start(ME, member.services)
+        const mConfirm = await press(member.services, mHome, '2', '1', '10', '1')
+        assert.match(mConfirm.message, /Paid from your Capozy Wallet/)
+        const mEnd = await press(member.services, mConfirm, '1')
+        assert.equal(mEnd.end, true)
+        assert.deepEqual(member.paid.map(p => [p.method, p.purchase.product, p.purchase.amount, p.purchase.total, p.purchase.shop]), [['wallet', 'airtime', 10, 10.5, undefined]])
+
+        // A wallet that cannot cover it, or no account at all: nothing is charged, and no Mobile Money is offered.
+        for (const airtimeWallet of [async () => ({ balance: 5, total: 10.5 }), async () => null]) {
+            const poor = fakes({ ...withAirtime, isMember: async () => true, airtimeWallet })
+            const c = await press(poor.services, await start(ME, poor.services), '2', '1', '10', '1')
+            const result = await press(poor.services, c, '1')
+            assert.equal(result.end, true)
+            assert.doesNotMatch(result.message, /Mobile Money prompt|Approve/)
+            assert.equal(poor.paid.length, 0)
+        }
+        // No account at all (gate off): stopped at the network pick, before any priced screen.
+        const guest = fakes(withAirtime)
+        const guestEnd = await press(guest.services, await start(ME, guest.services), '2', '1')
+        assert.equal(guestEnd.end, true)
+        assert.match(guestEnd.message, /shop code/)
+        // A wallet price that moved since the confirm screen is not charged.
+        const moved = fakes({ ...withAirtime, isMember: async () => true, airtimeWallet: async () => ({ balance: 50, total: 11 }) })
+        const mc = await press(moved.services, await start(ME, moved.services), '2', '1', '10', '1')
+        assert.equal((await press(moved.services, mc, '1')).end, true)
+        assert.equal(moved.paid.length, 0)
+
+        // Airtime switched off for this audience is unreachable even from an open session.
+        const off = fakes({ settings: async () => ({ enabled: true, shopCodeRequired: false, labels: { ...named, hidden: { normal: ['airtime'], shop: [] } } }) })
+        const stale: UssdState = { step: 'amount', network: 'MTN', product: 'airtime' }
+        assert.match((await advance(ME, stale, '10', off.services)).message, /Nothing available/)
+    }
+    // A first-time payer whose charge asked for a code can dial again and type it.
     {
         const sent: string[] = []
         let tries = 0

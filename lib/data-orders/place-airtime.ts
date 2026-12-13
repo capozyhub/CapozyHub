@@ -13,7 +13,7 @@ export interface AirtimeOrderInput {
     total_paid: number
     use_exact_amount: boolean
     user_role: string
-    source: 'web' | 'api'
+    source: 'web' | 'api' | 'ussd'
     api_key_id?: string | null
 }
 

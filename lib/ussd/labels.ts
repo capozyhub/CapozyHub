@@ -86,6 +86,11 @@ export const TEXT = {
     confirm: (network: string, size: string, phone: string, total: number) =>
         `${network} ${sizeLabel(size)}\nTo: ${phone}\nTotal: ${amountLabel(total)}`,
     confirmOptions: '1. Confirm\n0. Cancel',
+    enterAmount: (min: number, max: number) => `Enter the amount in GHS (${min} to ${max}):\n0. Back`,
+    badAmount: 'That amount is not valid. Enter it again:\n0. Back',
+    amountRange: (min: number, max: number) => `The amount must be from ${min} to ${max}. Enter it again:\n0. Back`,
+    fromWallet: `Paid from your ${BRAND.walletName}`,
+    airtimeNeedsWallet: `This is paid from a ${BRAND.walletName}. Dial again with a shop code to pay with Mobile Money.`,
     howToPay: (total: number) => `Pay with:\n1. Mobile Money ${amountLabel(total)}`,
     walletOption: (total: number, balance: number) => `2. ${BRAND.walletName} ${amountLabel(total)} (has ${amountLabel(balance)})`,
     payCancel: '0. Cancel',
