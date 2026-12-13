@@ -43,11 +43,14 @@ export const ADMIN_PRODUCT_NAMES: Record<Product, string> = {
 }
 
 /**
- * What callers read, until the admin writes their own. Only data has one (what the menu always
- * said). The others have none on purpose: a product with no caller name is not on the menu.
+ * What callers read, until the admin writes their own. Airtime has none on purpose: a product
+ * with no caller name is not on the menu. Results checker and AFA registration carry the same
+ * names the admin sees (16 characters at most, the product name limit).
  */
 export const DEFAULT_PRODUCT_LABELS: Partial<Record<Product, string>> = {
     data: 'Buy a package',
+    results: 'Results checker',
+    afa: 'AFA registration',
 }
 
 export const DEFAULT_NETWORK_LABELS: Record<string, string> = {

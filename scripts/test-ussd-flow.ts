@@ -310,9 +310,11 @@ async function main() {
     {
         assert.equal(productName(DEFAULT_MENU_LABELS, 'data'), 'Buy a package')
         // Products the admin has not named are not on the menu; naming one puts it there.
-        assert.deepEqual(visibleProducts(DEFAULT_MENU_LABELS, 'normal', ['data', 'airtime', 'results', 'afa']), ['data'])
+        assert.deepEqual(visibleProducts(DEFAULT_MENU_LABELS, 'normal', ['data', 'airtime', 'results', 'afa']), ['data', 'results', 'afa'])
+        assert.equal(productName(DEFAULT_MENU_LABELS, 'results'), 'Results checker')
+        assert.equal(productName(DEFAULT_MENU_LABELS, 'afa'), 'AFA registration')
         const named = rowsToMenuLabels(true, [{ scope: 'airtime', network: '', label: 'Credit' }])
-        assert.deepEqual(visibleProducts(named, 'normal', ['data', 'airtime', 'results']), ['data', 'airtime'])
+        assert.deepEqual(visibleProducts(named, 'normal', ['data', 'airtime', 'results']), ['data', 'airtime', 'results'])
         assert.equal(ADMIN_PRODUCT_NAMES.afa, 'AFA registration')
         assert.equal(ADMIN_PRODUCT_NAMES.results, 'Results checker (WAEC / BECE)')
         // Airtime has MTN, Telecel and one AT. It never lists iShare or BigTime.
