@@ -37,6 +37,12 @@ import {
 } from '@/lib/results-checker-service'
 import { deliverVouchers } from '@/lib/results-checker-notification-service'
 import { computeShopRcCheckout, createPendingShopRcOrder, shopRcLimits } from '@/lib/shop-rc-checkout'
+import { computeShopAfaCheckout } from '@/lib/shop-afa-checkout'
+import { validateAfaRegistration } from '@/lib/afa-validation'
+import { AFA_PRICE_KEYS, resolveAfaPrice } from '@/lib/afa-pricing'
+import { resolveSubAgentAfaCost, AFA_PRODUCT_REF } from '@/lib/sub-agent-afa-pricing'
+import { triggerAfaFulfillment } from '@/lib/afa-dispatch'
+import { toFormData } from './afa-input'
 import { TEXT, amountLabel } from './labels'
 import { storefrontGateOn } from './gate'
 import { rowsToMenuLabels, type MenuLabels } from './menu-labels'
@@ -245,16 +251,43 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         }
     }
 
+    // ── AFA registration ─────────────────────────────────────────────────────
+    /** A member's registration price (sub-agent pricing included), or null when it cannot be sold to them. */
+    async function memberAfaPrice(user: Member) {
+        const { data, error } = await db.from('admin_settings').select('key, value').in('key', [...AFA_PRICE_KEYS])
+        if (error) return null
+        const settings: Record<string, string> = Object.fromEntries((data ?? []).map((r: any) => [r.key, r.value]))
+        const role = effectiveRoleFromExpiry(user.role as any, user.agent_expires_at, user.dealer_expires_at)
+        let price = resolveAfaPrice(settings, role)
+        if (price === null) return null
+        let recruiter: { recruiterId: string; amount: number } | null = null
+
+        const sub = await subContext(user.id)
+        if (sub.isSub) {
+            // Not set up for this sub-agent: not for sale.
+            if (!sub.effectiveActive || !sub.recruiterId) return null
+            if (!(await hasSubAgentPricingConfigured(db, sub.recruiterId, user.id, 'afa', AFA_PRODUCT_REF))) return null
+            const cost = await resolveSubAgentAfaCost(db, user.id, settings)
+            if (!cost.isSub || !cost.ok) return null
+            price = cost.subCost
+            if (cost.recruiterEarns > 0 && cost.recruiterId) recruiter = { recruiterId: cost.recruiterId, amount: cost.recruiterEarns }
+        }
+        return Number.isFinite(price) && price > 0 ? { price: money(price), recruiter } : null
+    }
+
     /** The package of a direct sale, if it can still be sold. */
     async function sellable(packageId: string) {
         const pkg = await loadPackage(packageId)
         return pkg && !isNetworkOOS(await getAdminOOSNetworks(db), pkg.network) ? pkg : null
     }
 
-    /** A voucher order whose charge never started is deleted, as the website does: it was never paid. */
-    async function dropOpenVoucherOrder(reference: string) {
-        if (!reference.startsWith('RC-')) return
-        await db.from('results_checker_orders').delete().eq('reference_code', reference).eq('payment_status', 'pending_payment')
+    /** An open voucher or registration whose charge never started is deleted, as the website does: it was never paid. */
+    async function dropOpenOrder(reference: string) {
+        if (reference.startsWith('RC-')) {
+            await db.from('results_checker_orders').delete().eq('reference_code', reference).eq('payment_status', 'pending_payment')
+        } else if (reference.startsWith('SHOPAFA-')) {
+            await db.from('shop_afa_pending_orders').delete().eq('paystack_reference', reference).eq('status', 'awaiting_payment')
+        }
     }
 
     /**
@@ -280,7 +313,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     })
                     if (error) {
                         console.error(`[USSD] charge ${reference} needs a code but it could not be saved: ${error.message}`)
-                        await dropOpenVoucherOrder(reference)
+                        await dropOpenOrder(reference)
                     }
                     // Housekeeping: rows are useless a day after they expire.
                     await db.from('ussd_otp_charges').delete().lt('expires_at', new Date(Date.now() - 24 * 3600_000).toISOString())
@@ -292,7 +325,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     if (reference.startsWith('USSD-')) {
                         await db.from('ussd_pending_orders').update({ status: 'expired' }).eq('payment_reference', reference).eq('status', 'pending')
                     }
-                    await dropOpenVoucherOrder(reference)
+                    await dropOpenOrder(reference)
                 }
             } catch (e) {
                 console.error(`[USSD] charge ${reference} failed:`, e)
@@ -467,6 +500,39 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             return wallet ? { balance: Number(wallet.balance), total: price.total } : null
         },
 
+        async afaAvailable(msisdn, shop) {
+            if (shop) {
+                if (!(await shopIsOpen(shop.id))) return false
+                const { data: on } = await db.from('admin_settings').select('value').eq('key', 'storefront_afa_enabled').maybeSingle()
+                if (String(on?.value) !== 'true') return false
+                const { data } = await db.from('shop_profiles').select('afa_selling_price').eq('id', shop.id).maybeSingle()
+                return parseFloat(String(data?.afa_selling_price ?? 0)) > 0
+            }
+            const user = await member(msisdn)
+            return !!user && (await memberAfaPrice(user)) !== null
+        },
+
+        async quoteAfa(msisdn, form, phone, shop) {
+            if (shop) {
+                if (!(await shopIsOpen(shop.id))) return null
+                // The website's own checks: the same validator, prices and shop rules.
+                const checkout = await computeShopAfaCheckout(db, { shopSlug: shop.slug, guestPhone: phone, formData: toFormData(form, phone) })
+                return checkout.ok ? { size: 'AFA registration', total: money(checkout.totalAmountPesewas / 100) } : null
+            }
+            const user = await member(msisdn)
+            const price = user && (await memberAfaPrice(user))
+            if (!price || !validateAfaRegistration(toFormData(form, phone)).ok) return null
+            return { size: 'AFA registration', total: price.price }
+        },
+
+        async afaWallet(msisdn) {
+            const user = await member(msisdn)
+            const price = user && (await memberAfaPrice(user))
+            if (!user || !price) return null
+            const { data: wallet } = await db.from('wallets').select('balance').eq('user_id', user.id).maybeSingle()
+            return wallet ? { balance: Number(wallet.balance), total: price.price } : null
+        },
+
         async isBlacklisted(phone) {
             return (await findBlacklistedPhones(db, [phone])).size > 0
         },
@@ -573,6 +639,32 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     chargeAfterSession(order.reference, msisdn, wallet.provider, rc.totalPesewas, buildGuestEmail(msisdn), order.metadata)
                     return { ok: true }
                 }
+                if (purchase.product === 'afa') {
+                    if (!purchase.afa) return { ok: false, message: TEXT.unavailable }
+                    const afa = await computeShopAfaCheckout(db, {
+                        shopSlug: purchase.shop.slug, guestPhone: purchase.recipient, formData: toFormData(purchase.afa, purchase.recipient),
+                    })
+                    if (!afa.ok || money(afa.totalAmountPesewas / 100) !== purchase.total) return { ok: false, message: TEXT.unavailable }
+                    // SHOPAFA- is settled by the webhook (processShopAfaOrder), which credits the shop profit after payment.
+                    const reference = `SHOPAFA-${afa.shop.id.slice(0, 8)}-${Date.now()}-${randomBytes(4).toString('hex')}`
+                    // The registration is saved BEFORE the charge, so a payment never exists without it.
+                    // It never goes to Paystack, and the error is logged without its details (they can hold the row).
+                    const { error } = await db.from('shop_afa_pending_orders').insert({
+                        paystack_reference: reference, shop_id: afa.shop.id, guest_phone: afa.cleanPhone, guest_email: null,
+                        order_payload: afa.metadataPayload.form_data, cost_price: afa.costPrice, selling_price: afa.sellingPrice,
+                        profit: afa.profit, paystack_fee: afa.metadataPayload.paystack_fee, status: 'awaiting_payment',
+                    })
+                    if (error) {
+                        console.error('[USSD] could not save the registration:', { code: error.code, message: error.message })
+                        return { ok: false, message: TEXT.error }
+                    }
+                    const safeShopName = sanitizeForPaystack(afa.shop.shop_name)
+                    chargeAfterSession(reference, msisdn, wallet.provider, afa.totalAmountPesewas, buildGuestEmail(msisdn), {
+                        shop_id: afa.shop.id, shop_name: safeShopName, shop_slug: afa.shop.shop_slug,
+                        guest_phone: afa.cleanPhone, guest_email: null, order_type: 'afa', channel: 'ussd',
+                    })
+                    return { ok: true }
+                }
                 const checkout = purchase.product === 'airtime'
                     ? await shopAirtimeCheckout(purchase.shop, purchase.network, purchase.amount!, purchase.recipient)
                     : await shopCheckout(purchase.shop, purchase.packageId, purchase.recipient)
@@ -622,6 +714,43 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
 
         async payWallet(msisdn, purchase) {
             const user = await member(msisdn)
+
+            if (purchase.product === 'afa') {
+                // Re-priced and re-validated here: the screen is never trusted. Same RPC as the website.
+                const price = user && (await memberAfaPrice(user))
+                if (!user || !price || !purchase.afa || price.price !== purchase.total) return { ok: false, message: TEXT.unavailable }
+                const formData = toFormData(purchase.afa, purchase.recipient)
+                if (!validateAfaRegistration(formData).ok) return { ok: false, message: TEXT.unavailable }
+                const reference = `USSD-AFA-${newToken()}`
+                const { data: result, error } = await db.rpc('process_afa_order', {
+                    p_user_id: user.id, p_amount: price.price, p_form_data: formData, p_reference_code: reference,
+                })
+                if (error) {
+                    const text = `${error.message ?? ''}`
+                    if (text.includes('INSUFFICIENT_BALANCE')) return { ok: false, message: TEXT.lowBalance }
+                    if (error.code === '23505' || text.includes('duplicate key')) return { ok: false, message: TEXT.alreadyDone }
+                    // Code and message only: the error's details can hold the row, with the applicant's card number.
+                    console.error('[USSD] registration order failed:', { code: error.code, message: text.slice(0, 120) })
+                    return { ok: false, message: TEXT.error }
+                }
+                if (result?.order_id) {
+                    await db.from('afa_orders').update({ source: 'ussd' }).eq('id', result.order_id)
+                    waitUntil(triggerAfaFulfillment(db, result.order_id, {
+                        fullName: purchase.afa.fullName, phone: purchase.recipient, region: purchase.afa.region,
+                        occupation: 'N/A', idNumber: purchase.afa.idNumber,
+                    }).catch((e: any) => console.error('[USSD] registration dispatch failed:', e?.message)))
+                }
+                if (price.recruiter) {
+                    await recordPendingSubAgentEarning(db, {
+                        orderReference: reference, orderTable: 'afa_orders', recruiterId: price.recruiter.recruiterId,
+                        subUserId: user.id, amount: price.recruiter.amount,
+                    }).catch(e => console.error('[USSD] recordPendingSubAgentEarning threw:', e))
+                }
+                waitUntil(sendAdminPushNotification({
+                    title: 'New USSD AFA registration', body: `${reference}: a registration was paid from a wallet.`, url: '/admin/afa-management',
+                }).catch(e => console.error('[USSD] registration alert failed:', e)))
+                return { ok: true }
+            }
 
             if (purchase.product === 'results') {
                 // Re-priced here: the screen is never trusted. One database transaction debits the

@@ -95,6 +95,20 @@ export const TEXT = {
     enterQuantity: (max: number) => `How many? (1 to ${max}):\n0. Back`,
     badQuantity: (max: number) => `Enter a whole number from 1 to ${max}:\n0. Back`,
     soldOut: 'Sold out. Please try again later.',
+    // AFA registration. Nothing the caller types here is ever shown back.
+    afaName: 'Enter your full name (first and last):\n0. Back',
+    badName: 'Use letters only, first and last name. Enter it again:\n0. Back',
+    afaId: 'Enter your Ghana Card number (GHA-XXXXXXXXX-X):\n0. Back',
+    badId: 'That card number is not valid. Enter it again (GHA-XXXXXXXXX-X):\n0. Back',
+    afaDob: 'Enter your date of birth as DDMMYYYY:\n0. Back',
+    badDob: 'That date is not valid. Enter it as DDMMYYYY:\n0. Back',
+    under18: 'You must be 18 or older to register. Enter another date:\n0. Back',
+    chooseRegion: 'Choose your region:',
+    afaLocation: 'Enter your town or area:\n0. Back',
+    badLocation: 'Use letters and numbers only. Enter it again:\n0. Back',
+    confirmAfa: (phone: string, total: number) =>
+        `AFA registration\nNumber: ${phone}\nTotal: ${amountLabel(total)}`,
+    afaPaid: `Paid from your ${BRAND.walletName}. Your registration has been submitted.`,
     /** `what` is "2 x WAEC": the admin's own voucher name. The voucher is sent by SMS, never shown on screen. */
     confirmVoucher: (what: string, phone: string, total: number) =>
         `${what}\nSent by SMS to: ${phone}\nTotal: ${amountLabel(total)}`,

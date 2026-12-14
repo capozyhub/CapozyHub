@@ -7,6 +7,8 @@ import { advance, start, type Purchase, type UssdServices, type UssdState, type 
 import { isValidUssdSecret, parseUzoRequest, uzoReply } from '../lib/ussd/uzo'
 import { isUssdPackage, pickMomoPrice } from '../lib/ussd/pricing'
 import { storefrontGateOn } from '../lib/ussd/gate'
+import { parseDob, parseGhanaCard, parseLocation, parseName, toFormData } from '../lib/ussd/afa-input'
+import { validateAfaRegistration } from '../lib/afa-validation'
 import { TEXT, menuLabelsProblem, shopLabel, sizeLabel } from '../lib/ussd/labels'
 import { ADMIN_PRODUCT_NAMES, DEFAULT_MENU_LABELS, FORBIDDEN_ON_SCREEN, visibleProducts, PRODUCT_NETWORKS, PRODUCTS, nameProblem, networkName, parseHidden, productName, rowsToMenuLabels, serializeHidden } from '../lib/ussd/menu-labels'
 import { DATA_NETWORKS } from '../lib/network-stock'
@@ -31,6 +33,9 @@ function fakes(over: Partial<UssdServices> = {}) {
         voucherMax: async () => 10,
         quoteVoucher: async (_m, id, qty) => ({ size: `${qty} x ${id === 't1' ? 'WAEC' : 'BECE'}`, total: qty * 20 }),
         voucherWallet: async () => null,
+        afaAvailable: async () => true,
+        quoteAfa: async () => ({ size: 'AFA registration', total: 30 }),
+        afaWallet: async () => null,
         hasPendingOtp: async () => false,
         submitOtp: async () => 'expired',
         findShop: async code => (code === 'AB12' ? { id: 's1', slug: 'shop', name: 'Ama Shop' } : null),
@@ -309,6 +314,98 @@ async function main() {
         const stale: UssdState = { step: 'qty', product: 'results', typeId: 't1' }
         assert.match((await advance(ME, stale, '1', off.services)).message, /Nothing available/)
     }
+    // AFA registration: typed input becomes exactly what the website form sends.
+    {
+        const asOf = new Date(2026, 11, 14)
+        assert.deepEqual(parseName('  ama   mensah '), { ok: true, value: 'ama mensah' })
+        for (const bad of ['Ama', 'A1 B', '<b>x</b> y', '', 'Ama Mensah'.repeat(12)]) assert.equal(parseName(bad).ok, false, bad)
+        assert.deepEqual(parseGhanaCard('gha-123456789-0'), { ok: true, value: 'GHA-123456789-0' })
+        assert.deepEqual(parseGhanaCard('GHA 1234567890'), { ok: true, value: 'GHA-123456789-0' })
+        for (const bad of ['GHA-12345678-0', 'ABC-123456789-0', '123456789', '']) assert.equal(parseGhanaCard(bad).ok, false, bad)
+        assert.deepEqual(parseDob('01021990', asOf), { ok: true, value: '1990-02-01' })
+        assert.deepEqual(parseDob('01/02/1990', asOf), { ok: true, value: '1990-02-01' })
+        for (const bad of ['31022000', '00012000', '1990', '01021890', 'abcdefgh']) assert.equal(parseDob(bad, asOf).ok, false, bad)
+        assert.deepEqual(parseDob('15122008', asOf), { ok: false, reason: 'age' }) // 17 until tomorrow
+        assert.equal(parseDob('14122008', asOf).ok, true) // 18 today
+        assert.equal(parseLocation('Kumasi, Adum').ok, true)
+        for (const bad of ['', 'x<script>', 'a'.repeat(101)]) assert.equal(parseLocation(bad).ok, false, bad)
+        // What passes here also passes the website's own validator.
+        const form = { fullName: 'Ama Mensah', idNumber: 'GHA-123456789-0', dob: '1990-02-01', region: 'Ashanti', location: 'Kumasi' }
+        assert.deepEqual(validateAfaRegistration(toFormData(form, ME)), { ok: true })
+    }
+    // AFA registration flow: a shop sells it for Mobile Money, a member pays from the Capozy Wallet.
+    {
+        const type = async (services: UssdServices, from: Reply, ...inputs: string[]) => press(services, from, ...inputs)
+        const shopSale = fakes()
+        const home = await start(ME, shopSale.services, { shopCode: 'AB12' })
+        assert.match(home.message, /3\. AFA registration/)
+        const name = await type(shopSale.services, home, '3')
+        assert.equal(name.state!.step, 'afaName')
+        // Each step refuses bad input and stays put.
+        assert.equal((await type(shopSale.services, name, 'Ama')).state!.step, 'afaName')
+        const id = await type(shopSale.services, name, 'Ama Mensah')
+        assert.equal(id.state!.step, 'afaId')
+        assert.equal((await type(shopSale.services, id, '12345')).state!.step, 'afaId')
+        const dob = await type(shopSale.services, id, 'GHA-123456789-0')
+        assert.equal(dob.state!.step, 'afaDob')
+        assert.equal((await type(shopSale.services, dob, '31022000')).state!.step, 'afaDob')
+        const young = await type(shopSale.services, dob, `0101${new Date().getFullYear() - 5}`)
+        assert.equal(young.state!.step, 'afaDob')
+        assert.match(young.message, /18 or older/)
+        const region = await type(shopSale.services, dob, '01021990')
+        assert.equal(region.state!.step, 'afaRegion')
+        assert.match(region.message, /1\. Greater Accra\n2\. Ashanti\n3\. Western\n4\. Eastern\n5\. Central\n6\. More/)
+        // A region on the second page is picked by the number it was shown with.
+        const page2 = await type(shopSale.services, region, '6')
+        assert.match(page2.message, /1\. Northern/)
+        assert.equal((await type(shopSale.services, page2, '0')).state!.step, 'afaRegion')
+        const loc = await type(shopSale.services, region, '2')
+        assert.equal(loc.state!.step, 'afaLoc')
+        assert.equal((await type(shopSale.services, loc, '<b>')).state!.step, 'afaLoc')
+        const who = await type(shopSale.services, loc, 'Adum, Kumasi')
+        assert.equal(who.state!.step, 'who')
+        const confirm = await type(shopSale.services, who, '1')
+        assert.match(confirm.message, /AFA registration\nNumber: 0241234567\nTotal: GHS 30\.00/)
+        assert.doesNotMatch(confirm.message, /GHA-|1990|Ama|Mensah|Capozy Wallet/) // the card number and birth date are never shown back
+        const end = await type(shopSale.services, confirm, '1')
+        assert.equal(end.end, true)
+        assert.deepEqual(shopSale.paid.map(p => [p.method, p.purchase.product, p.purchase.total, p.purchase.shop?.id, p.purchase.afa]),
+            [['momo', 'afa', 30, 's1', { fullName: 'Ama Mensah', idNumber: 'GHA-123456789-0', dob: '1990-02-01', region: 'Ashanti', location: 'Adum, Kumasi' }]])
+        // Back walks the steps in order.
+        assert.equal((await type(shopSale.services, who, '0')).state!.step, 'afaLoc')
+        assert.equal((await type(shopSale.services, loc, '0')).state!.step, 'afaRegion')
+        assert.equal((await type(shopSale.services, region, '0')).state!.step, 'afaDob')
+        assert.equal((await type(shopSale.services, dob, '0')).state!.step, 'afaId')
+        assert.equal((await type(shopSale.services, id, '0')).state!.step, 'afaName')
+        assert.equal((await type(shopSale.services, name, '0')).state!.step, 'home')
+
+        // Not available (off, no price, shop closed): nothing personal is asked for.
+        const off = fakes({ afaAvailable: async () => false })
+        const refused = await type(off.services, await start(ME, off.services, { shopCode: 'AB12' }), '3')
+        assert.equal(refused.state!.step, 'home')
+        assert.match(refused.message, /Nothing available/)
+
+        // A member pays from the Capozy Wallet; a wallet that cannot cover it is not charged.
+        const member = fakes({ isMember: async () => true, afaWallet: async () => ({ balance: 100, total: 30 }) })
+        const m = await type(member.services, await start(ME, member.services), '3', 'Ama Mensah', 'GHA-123456789-0', '01021990', '2', 'Kumasi', '1')
+        assert.match(m.message, /Paid from your Capozy Wallet/)
+        const mEnd = await type(member.services, m, '1')
+        assert.match(mEnd.message, /registration has been submitted/)
+        assert.deepEqual(member.paid.map(p => [p.method, p.purchase.product, p.purchase.total, p.purchase.shop]), [['wallet', 'afa', 30, undefined]])
+        for (const afaWallet of [async () => ({ balance: 5, total: 30 }), async () => null]) {
+            const poor = fakes({ isMember: async () => true, afaWallet })
+            const c = await type(poor.services, await start(ME, poor.services), '3', 'Ama Mensah', 'GHA-123456789-0', '01021990', '2', 'Kumasi', '1')
+            const result = await type(poor.services, c, '1')
+            assert.equal(result.end, true)
+            assert.doesNotMatch(result.message, /Approve/)
+            assert.equal(poor.paid.length, 0)
+        }
+        // No account and no shop (gate off): told to use a shop code before anything is asked.
+        const guest = fakes()
+        const guestEnd = await type(guest.services, await start(ME, guest.services), '3')
+        assert.equal(guestEnd.end, true)
+        assert.match(guestEnd.message, /shop code/)
+    }
     // A first-time payer whose charge asked for a code can dial again and type it.
     {
         const sent: string[] = []
@@ -318,10 +415,10 @@ async function main() {
             submitOtp: async (_m, code) => { sent.push(code); return code === '123456' ? 'ok' : ++tries >= 2 ? 'locked' : 'wrong' },
         })
         const home = await start(ME, otp.services)
-        assert.match(home.message, /3\. Enter code/)
+        assert.match(home.message, /4\. Enter code/)
         // The option only exists while a code is waiting.
         assert.doesNotMatch((await start(ME, fakes().services)).message, /Enter code/)
-        const prompt = await press(otp.services, home, '3')
+        const prompt = await press(otp.services, home, '4')
         assert.equal(prompt.state!.step, 'otp')
         assert.doesNotMatch(prompt.message, /PIN/i)
         // Anything that is not 4-8 digits never reaches Paystack.
@@ -371,7 +468,7 @@ async function main() {
         assert.doesNotMatch(shopLabel(name), FORBIDDEN, shopLabel(name))
     }
     for (const value of Object.values(TEXT)) {
-        const text = typeof value === 'function' ? (value as (...a: unknown[]) => string)(...(value === TEXT.confirm ? ['Yello', '5GB', ME, 10] : value === TEXT.confirmVoucher ? ['2 x WAEC', ME, 10] : [10, 20])) : value
+        const text = typeof value === 'function' ? (value as (...a: unknown[]) => string)(...(value === TEXT.confirm ? ['Yello', '5GB', ME, 10] : value === TEXT.confirmVoucher ? ['2 x WAEC', ME, 10] : value === TEXT.confirmAfa ? [ME, 10] : [10, 20])) : value
         assert.doesNotMatch(text, FORBIDDEN, text)
     }
     {
@@ -446,17 +543,17 @@ async function main() {
         assert.equal(serializeHidden(['afa', 'data']), 'data,afa')
         const open = await start(ME, fakes().services)
         assert.match(open.message, /1\. Buy a package/)
-        assert.deepEqual(open.state!.options, { '1': 'data', '2': 'results' })
+        assert.deepEqual(open.state!.options, { '1': 'data', '2': 'results', '3': 'afa' })
 
         // Hidden on the main menu only: the main menu has nothing to offer, a shop menu still works.
-        const mainOff = hide(['data', 'results'], [])
+        const mainOff = hide(['data', 'results', 'afa'], [])
         assert.equal((await start(ME, mainOff)).end, true)
         const shopHome = await start(ME, mainOff, { shopCode: 'AB12' })
         assert.equal(shopHome.end, false)
         assert.match(shopHome.message, /1\. Buy a package/)
 
         // Hidden on shop menus only: the reverse.
-        const shopOff = hide([], ['data', 'results'])
+        const shopOff = hide([], ['data', 'results', 'afa'])
         assert.equal((await start(ME, shopOff, { shopCode: 'AB12' })).end, true)
         assert.equal((await start(ME, shopOff)).end, false)
 

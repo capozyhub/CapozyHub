@@ -7,24 +7,25 @@
  */
 import { checkRecipientNetwork, validateGhanaianPhone } from '@/lib/phone-validation'
 import { TEXT, amountLabel, shopLabel, sizeLabel } from './labels'
+import { AFA_REGIONS, parseDob, parseGhanaCard, parseLocation, parseName, type AfaForm } from './afa-input'
 import { PRODUCT_NETWORKS, networkName, productName, visibleProducts, type Audience, type MenuLabels, type Product } from './menu-labels'
 
 export const PAGE_SIZE = 5
 
 /** The products this menu can sell today. A product is listed only when it is here AND not hidden. */
-export const MENU_PRODUCTS: readonly Product[] = ['data', 'airtime', 'results']
+export const MENU_PRODUCTS: readonly Product[] = ['data', 'airtime', 'results', 'afa']
 
 /** The products a caller can buy with the steps below. */
-export type SellProduct = 'data' | 'airtime' | 'results'
+export type SellProduct = 'data' | 'airtime' | 'results' | 'afa'
 
 const audienceOf = (shop?: ShopRef): Audience => (shop ? 'shop' : 'normal')
 
 /** Every step past the home screen belongs to the product the caller picked (data when none is saved). */
-const PRODUCT_STEPS: readonly Step[] = ['network', 'amount', 'type', 'qty', 'bundles', 'who', 'phone', 'confirm', 'pay']
+const PRODUCT_STEPS: readonly Step[] = ['network', 'amount', 'type', 'qty', 'afaName', 'afaId', 'afaDob', 'afaRegion', 'afaLoc', 'bundles', 'who', 'phone', 'confirm', 'pay']
 const productIsOff = (labels: MenuLabels, product: SellProduct | undefined, shop?: ShopRef) =>
     !visibleProducts(labels, audienceOf(shop), MENU_PRODUCTS).includes(product ?? 'data')
 
-export type Step = 'resume' | 'code' | 'home' | 'network' | 'amount' | 'type' | 'qty' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay' | 'otp'
+export type Step = 'resume' | 'code' | 'home' | 'network' | 'amount' | 'type' | 'qty' | 'afaName' | 'afaId' | 'afaDob' | 'afaRegion' | 'afaLoc' | 'bundles' | 'who' | 'phone' | 'confirm' | 'pay' | 'otp'
 
 export interface ShopRef { id: string; slug: string; name: string }
 export interface Bundle { id: string; size: string; price: number }
@@ -40,6 +41,8 @@ export interface UssdState {
     /** Results checker: the voucher type picked and how many. */
     typeId?: string
     quantity?: number
+    /** AFA registration: what the caller has typed so far. Never resumed, and cleared when the session ends. */
+    afa?: Partial<AfaForm>
     page?: number
     /** Option number -> package id (or voucher type id), saved when the page was rendered. */
     options?: Record<string, string>
@@ -70,6 +73,8 @@ export type Purchase = {
     /** Results checker: the voucher type and how many. */
     typeId?: string
     quantity?: number
+    /** AFA registration: the full form. */
+    afa?: AfaForm
 }
 
 /** A voucher type the caller can buy now. The name is the admin's own. */
@@ -99,6 +104,12 @@ export interface UssdServices {
     quoteVoucher(msisdn: string, typeId: string, quantity: number, recipient: string, shop?: ShopRef): Promise<Quote | null>
     /** The dialler's wallet for this order, or null when no account of theirs can pay here. */
     voucherWallet(msisdn: string, typeId: string, quantity: number): Promise<Wallet | null>
+    /** AFA registration: whether this caller can register now (switched on, priced, shop open). */
+    afaAvailable(msisdn: string, shop?: ShopRef): Promise<boolean>
+    /** The server's price for this registration, validated like the website's, or null when it cannot be sold. */
+    quoteAfa(msisdn: string, form: AfaForm, phone: string, shop?: ShopRef): Promise<Quote | null>
+    /** The dialler's wallet for a registration, or null when no account of theirs can pay here. */
+    afaWallet(msisdn: string): Promise<Wallet | null>
     isBlacklisted(phone: string): Promise<boolean>
     /** The dialler's wallet for this package, or null when no account of theirs can pay here. */
     wallet(msisdn: string, packageId: string): Promise<Wallet | null>
@@ -182,6 +193,23 @@ async function qtyScreen(msisdn: string, state: UssdState, services: UssdService
     return ask(lines(notice, TEXT.enterQuantity(max)), { ...state, step: 'qty' })
 }
 
+/** AFA registration: the region list, a page at a time. The number -> region map is saved with the screen. */
+function regionScreen(state: UssdState, notice?: string): Reply {
+    const pages = Math.ceil(AFA_REGIONS.length / PAGE_SIZE)
+    const page = Math.min(Math.max(state.page ?? 0, 0), pages - 1)
+    const slice = AFA_REGIONS.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+    const options: Record<string, string> = {}
+    const rows = slice.map((r, i) => {
+        options[String(i + 1)] = r
+        return `${i + 1}. ${r}`
+    })
+    if (page + 1 < pages) {
+        options[String(slice.length + 1)] = 'more'
+        rows.push(`${slice.length + 1}. ${TEXT.more}`)
+    }
+    return ask(lines(notice, TEXT.chooseRegion, ...rows, TEXT.back), { ...state, step: 'afaRegion', page, options })
+}
+
 async function bundleScreen(msisdn: string, state: UssdState, services: UssdServices, labels: MenuLabels, notice?: string): Promise<Reply> {
     const bundles = await services.listBundles(msisdn, state.network!, state.shop)
     if (bundles.length === 0) return networkScreen(labels, state.product ?? 'data', state.shop, TEXT.nothingHere)
@@ -217,7 +245,9 @@ function confirmScreen(labels: MenuLabels, state: UssdState, notice?: string): R
     return ask(
         lines(
             notice,
-            state.product === 'results'
+            state.product === 'afa'
+                ? TEXT.confirmAfa(state.recipient!, state.total!)
+                : state.product === 'results'
                 ? TEXT.confirmVoucher(state.size!, state.recipient!, state.total!)
                 : TEXT.confirm(networkName(labels, state.product ?? 'data', state.network!), state.size!, state.recipient!, state.total!),
             state.product && state.product !== 'data' && !state.shop && TEXT.fromWallet,
@@ -255,19 +285,23 @@ async function redraw(msisdn: string, state: UssdState, services: UssdServices, 
 const quoteFor = (msisdn: string, state: UssdState, recipient: string, services: UssdServices) =>
     state.product === 'airtime'
         ? services.quoteAirtime(msisdn, state.network!, state.amount!, recipient, state.shop)
+        : state.product === 'afa'
+            ? services.quoteAfa(msisdn, state.afa as AfaForm, recipient, state.shop)
         : state.product === 'results'
             ? services.quoteVoucher(msisdn, state.typeId!, state.quantity!, recipient, state.shop)
             : services.quote(msisdn, state.packageId!, recipient, state.shop)
 
-/** The dialler's wallet for the product in this state (airtime and results checker; data has its own check). */
+/** The dialler's wallet for the product in this state (everything but data, which has its own check). */
 const walletFor = (msisdn: string, state: UssdState, services: UssdServices) =>
-    state.product === 'results'
+    state.product === 'afa'
+        ? services.afaWallet(msisdn)
+        : state.product === 'results'
         ? services.voucherWallet(msisdn, state.typeId!, state.quantity!)
         : services.airtimeWallet(msisdn, state.network!, state.amount!)
 
 /** Back to where the caller chose this product, with a notice. */
 const startOver = (msisdn: string, state: UssdState, services: UssdServices, labels: MenuLabels, notice: string) =>
-    state.product === 'results'
+    state.product === 'results' || state.product === 'afa'
         ? home(msisdn, services, labels, state.shop, notice)
         : Promise.resolve(networkScreen(labels, state.product ?? 'data', state.shop, notice))
 
@@ -279,8 +313,8 @@ async function quoteAndConfirm(msisdn: string, state: UssdState, recipient: stri
 
 async function acceptRecipient(msisdn: string, state: UssdState, recipient: string, services: UssdServices, labels: MenuLabels): Promise<Reply> {
     const retry = (message: string) => ask(message, { ...state, step: 'phone' as const })
-    // A voucher is sent by SMS and is not tied to a network.
-    if (state.product !== 'results' && !checkRecipientNetwork(recipient, state.network!).ok) return retry(TEXT.wrongNetwork)
+    // A voucher is sent by SMS and a registration is for a person: neither is tied to a network.
+    if (state.product !== 'results' && state.product !== 'afa' &&!checkRecipientNetwork(recipient, state.network!).ok) return retry(TEXT.wrongNetwork)
     if (await services.isBlacklisted(recipient)) return retry(TEXT.blockedPhone)
     return quoteAndConfirm(msisdn, state, recipient, services, labels)
 }
@@ -294,6 +328,7 @@ async function submit(msisdn: string, state: UssdState, services: UssdServices, 
         amount: state.amount,
         typeId: state.typeId,
         quantity: state.quantity,
+        afa: state.product === 'afa' ? (state.afa as AfaForm) : undefined,
         packageId: state.packageId ?? '',
         network: state.network ?? '',
         recipient: state.recipient!,
@@ -305,7 +340,7 @@ async function submit(msisdn: string, state: UssdState, services: UssdServices, 
         return done(result.ok ? TEXT.momoSent : result.message ?? TEXT.error)
     }
     const result = await services.payWallet(msisdn, purchase)
-    return done(result.ok ? (purchase.product === 'results' ? TEXT.voucherPaid : TEXT.walletPaid) : result.message ?? TEXT.error)
+    return done(result.ok ? (purchase.product === 'results' ? TEXT.voucherPaid : purchase.product === 'afa' ? TEXT.afaPaid : TEXT.walletPaid) : result.message ?? TEXT.error)
 }
 
 /** Ask for a shop code. A number with a payment waiting for its code may type 1 to enter it. */
@@ -386,7 +421,52 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
                 if (!state.shop && !(await services.isMember(msisdn))) return done(TEXT.needsWallet)
                 return typeScreen(msisdn, { step: 'type', shop: state.shop, product: 'results' }, services, labels)
             }
+            if (product === 'afa') {
+                if (!state.shop && !(await services.isMember(msisdn))) return done(TEXT.needsWallet)
+                // Priced and switched on before anything personal is asked for.
+                if (!(await services.afaAvailable(msisdn, state.shop))) return home(msisdn, services, labels, state.shop, TEXT.nothingHere)
+                return ask(TEXT.afaName, { step: 'afaName', shop: state.shop, product: 'afa', afa: {} })
+            }
             return networkScreen(labels, product as SellProduct, state.shop)
+        }
+
+        case 'afaName': {
+            if (choice === '0') return home(msisdn, services, labels, state.shop)
+            const name = parseName(choice)
+            if (!name.ok) return ask(TEXT.badName, state)
+            return ask(TEXT.afaId, { ...state, step: 'afaId', afa: { ...state.afa, fullName: name.value } })
+        }
+
+        case 'afaId': {
+            if (choice === '0') return ask(TEXT.afaName, { ...state, step: 'afaName' })
+            const id = parseGhanaCard(choice)
+            if (!id.ok) return ask(TEXT.badId, state)
+            return ask(TEXT.afaDob, { ...state, step: 'afaDob', afa: { ...state.afa, idNumber: id.value } })
+        }
+
+        case 'afaDob': {
+            if (choice === '0') return ask(TEXT.afaId, { ...state, step: 'afaId' })
+            const dob = parseDob(choice)
+            if (!dob.ok) return ask(dob.reason === 'age' ? TEXT.under18 : TEXT.badDob, state)
+            return regionScreen({ ...state, afa: { ...state.afa, dob: dob.value }, page: 0 })
+        }
+
+        case 'afaRegion': {
+            if (choice === '0') {
+                return (state.page ?? 0) > 0 ? regionScreen({ ...state, page: state.page! - 1 }) : ask(TEXT.afaDob, { ...state, step: 'afaDob', options: undefined })
+            }
+            // Resolve against the list the caller saw.
+            const picked = state.options?.[choice]
+            if (!picked) return regionScreen(state, TEXT.invalid)
+            if (picked === 'more') return regionScreen({ ...state, page: (state.page ?? 0) + 1 })
+            return ask(TEXT.afaLocation, { ...state, step: 'afaLoc', afa: { ...state.afa, region: picked }, options: undefined, page: undefined })
+        }
+
+        case 'afaLoc': {
+            if (choice === '0') return regionScreen({ ...state, page: 0 })
+            const place = parseLocation(choice)
+            if (!place.ok) return ask(TEXT.badLocation, state)
+            return whoScreen(msisdn, { ...state, step: 'who', afa: { ...state.afa, location: place.value } })
         }
 
         case 'type': {
@@ -459,6 +539,7 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             if (choice === '0') {
                 if (state.product === 'airtime') return amountScreen(msisdn, state, services, labels)
                 if (state.product === 'results') return qtyScreen(msisdn, state, services, labels)
+                if (state.product === 'afa') return ask(TEXT.afaLocation, { ...state, step: 'afaLoc' })
                 return bundleScreen(msisdn, state, services, labels)
             }
             // "Me" always comes from the gateway's number for this request, never from saved state.
@@ -480,7 +561,7 @@ export async function advance(msisdn: string, state: UssdState, input: string, s
             const quote = await quoteFor(msisdn, state, state.recipient!, services)
             if (!quote) return done(TEXT.unavailable)
             if (Math.abs(quote.total - state.total!) >= 0.005) return confirmScreen(labels, { ...state, total: quote.total })
-            if (state.product === 'airtime' || state.product === 'results') {
+            if (state.product === 'airtime' || state.product === 'results' || state.product === 'afa') {
                 // A shop sells these for Mobile Money. A direct sale is paid from the member's wallet.
                 if (state.shop) return submit(msisdn, state, services, 'momo')
                 const wallet = await walletFor(msisdn, state, services)

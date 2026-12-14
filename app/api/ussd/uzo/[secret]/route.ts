@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { waitUntil } from '@vercel/functions'
 import { createServerClient } from '@/lib/supabase'
 import { advance, start, type Reply, type UssdState } from '@/lib/ussd/engine'
 import { createUssdServices } from '@/lib/ussd/services'
@@ -18,7 +19,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const req = parseUzoRequest(await request.json().catch(() => null))
     if (!req) return NextResponse.json(uzoReply(TEXT.error, true))
-    if (req.kind === 'end') return NextResponse.json(uzoReply(TEXT.goodbye, true))
+    if (req.kind === 'end') {
+        // A hang-up must not leave a half-typed registration (card number, birth date) in the session row.
+        await emptySession(req.sessionId, req.msisdn)
+        return NextResponse.json(uzoReply(TEXT.goodbye, true))
+    }
 
     try {
         const db = createServerClient() as any
@@ -35,6 +40,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         if (req.kind === 'start') {
             // A session id that already exists is a repeat or a replay: never reopen it.
             if (row) return NextResponse.json(uzoReply(TEXT.error, true))
+            waitUntil(clearStaleRegistrations(db))
             const saved = req.shopCode ? null : await findUnfinished(db, req.msisdn)
             reply = await start(req.msisdn, services, { shopCode: req.shopCode, saved })
             const { error: insertError } = await db.from('ussd_sessions').insert({
@@ -63,6 +69,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         return NextResponse.json(uzoReply(reply.message, reply.end))
     } catch (e) {
         console.error('[USSD] request failed:', e instanceof Error ? e.message : e)
+        await emptySession(req.sessionId, req.msisdn)
         return NextResponse.json(uzoReply(TEXT.error, true))
     }
 }
@@ -84,8 +91,34 @@ async function findUnfinished(db: any, msisdn: string): Promise<UssdState | null
         .maybeSingle()
     if (!data) return null
 
-    await db.from('ussd_sessions').update({ completed: true }).eq('session_id', data.session_id)
     const state = data.state as UssdState
+    // A registration's session row is also emptied: it holds the applicant's card number and birth date.
+    await db.from('ussd_sessions').update({ completed: true, ...(state.product === 'afa' ? { state: null } : {}) }).eq('session_id', data.session_id)
     const unfinished = state.step === 'resume' ? state.saved : state
+    // A registration holds the applicant's card number and birth date: it is never offered again.
+    if (unfinished?.product === 'afa') return null
     return unfinished && !['home', 'code', 'network', 'otp'].includes(unfinished.step) ? unfinished : null
+}
+
+/** Closes a session and drops what it holds. Best effort: a failure here must not change the reply. */
+async function emptySession(sessionId: string, msisdn: string) {
+    try {
+        const db = createServerClient() as any
+        await db.from('ussd_sessions').update({ state: null, completed: true }).eq('session_id', sessionId).eq('mobile', msisdn)
+    } catch (e) {
+        console.error('[USSD] could not empty a session:', e instanceof Error ? e.message : e)
+    }
+}
+
+/**
+ * An abandoned registration keeps what was typed in its session row. Clear it an hour after
+ * the last key press, so a caller who hung up does not leave a card number behind.
+ */
+async function clearStaleRegistrations(db: any) {
+    const { error } = await db
+        .from('ussd_sessions')
+        .update({ state: null, completed: true })
+        .eq('state->>product', 'afa')
+        .lt('updated_at', new Date(Date.now() - 60 * 60_000).toISOString())
+    if (error) console.error('[USSD] could not clear old registrations:', error.message)
 }
