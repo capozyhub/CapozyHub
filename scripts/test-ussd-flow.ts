@@ -27,6 +27,10 @@ function fakes(over: Partial<UssdServices> = {}) {
         airtimeLimits: async () => ({ min: 1, max: 500 }),
         quoteAirtime: async (_m, _n, amount) => ({ size: `GHS ${amount.toFixed(2)}`, total: amount + 0.5 }),
         airtimeWallet: async () => null,
+        voucherTypes: async () => [{ id: 't1', name: 'WAEC' }, { id: 't2', name: 'BECE' }],
+        voucherMax: async () => 10,
+        quoteVoucher: async (_m, id, qty) => ({ size: `${qty} x ${id === 't1' ? 'WAEC' : 'BECE'}`, total: qty * 20 }),
+        voucherWallet: async () => null,
         hasPendingOtp: async () => false,
         submitOtp: async () => 'expired',
         findShop: async code => (code === 'AB12' ? { id: 's1', slug: 'shop', name: 'Ama Shop' } : null),
@@ -169,7 +173,7 @@ async function main() {
         const withAirtime = { settings: async () => ({ enabled: true, shopCodeRequired: false, labels: named }) }
 
         // Not named: the home screen has no airtime.
-        assert.doesNotMatch((await start(ME, fakes().services)).message, /2\. /)
+        assert.doesNotMatch((await start(ME, fakes().services)).message, /Credit|Airtime/)
 
         // A shop sells it for Mobile Money; the recipient number is checked against the network.
         const shopSale = fakes(withAirtime)
@@ -235,6 +239,76 @@ async function main() {
         const stale: UssdState = { step: 'amount', network: 'MTN', product: 'airtime' }
         assert.match((await advance(ME, stale, '10', off.services)).message, /Nothing available/)
     }
+    // Results checker: a shop sells it for Mobile Money; a member pays from the Capozy Wallet; nothing in stock shows nothing.
+    {
+        // Default names: Buy a package, Results checker (airtime has no default name, so it is off).
+        const shopSale = fakes()
+        const home = await start(ME, shopSale.services, { shopCode: 'AB12' })
+        assert.match(home.message, /2\. Results checker/)
+        const types = await press(shopSale.services, home, '2')
+        assert.equal(types.state!.step, 'type')
+        assert.match(types.message, /1\. WAEC\n2\. BECE\n0\. Back/)
+        const qty = await press(shopSale.services, types, '2')
+        assert.equal(qty.state!.step, 'qty')
+        assert.match(qty.message, /1 to 10/)
+        // Not a whole number, zero, too many: nothing moves forward.
+        for (const bad of ['abc', '1.5', '11', '-1', '1000']) assert.equal((await press(shopSale.services, qty, bad)).state!.step, 'qty', bad)
+        const who = await press(shopSale.services, qty, '3')
+        const confirm = await press(shopSale.services, who, '1')
+        assert.match(confirm.message, /3 x BECE/)
+        assert.match(confirm.message, /Sent by SMS to: 0241234567/)
+        assert.match(confirm.message, /GHS 60\.00/)
+        assert.doesNotMatch(confirm.message, /Capozy Wallet/)
+        // A voucher goes to any MTN, Telecel or AT number: another network is fine here.
+        const other = await press(fakes().services, who, '2', '0201234567')
+        assert.equal(other.state!.step, 'confirm')
+        const end = await press(shopSale.services, confirm, '1')
+        assert.equal(end.end, true)
+        assert.deepEqual(shopSale.paid.map(p => [p.method, p.purchase.product, p.purchase.typeId, p.purchase.quantity, p.purchase.total, p.purchase.shop?.id]), [['momo', 'results', 't2', 3, 60, 's1']])
+        // Back walks the steps in order.
+        assert.equal((await press(shopSale.services, who, '0')).state!.step, 'qty')
+        assert.equal((await press(shopSale.services, qty, '0')).state!.step, 'type')
+        assert.equal((await press(shopSale.services, types, '0')).state!.step, 'home')
+        // A type number that was not on the screen is refused.
+        assert.equal((await press(shopSale.services, types, '5')).state!.step, 'type')
+
+        // Nothing in stock: the caller is told, and nothing can be bought.
+        const empty = fakes({ voucherTypes: async () => [] })
+        const emptyHome = await press(empty.services, await start(ME, empty.services, { shopCode: 'AB12' }), '2')
+        assert.match(emptyHome.message, /Nothing available/)
+        assert.equal(emptyHome.state!.step, 'home')
+
+        // A member buys from the Capozy Wallet.
+        const member = fakes({ isMember: async () => true, voucherWallet: async () => ({ balance: 100, total: 20 }) })
+        const mConfirm = await press(member.services, await start(ME, member.services), '2', '1', '1', '1')
+        assert.match(mConfirm.message, /Paid from your Capozy Wallet/)
+        const mEnd = await press(member.services, mConfirm, '1')
+        assert.match(mEnd.message, /voucher will be sent/)
+        assert.deepEqual(member.paid.map(p => [p.method, p.purchase.product, p.purchase.typeId, p.purchase.quantity, p.purchase.total, p.purchase.shop]), [['wallet', 'results', 't1', 1, 20, undefined]])
+        // A wallet that cannot cover it, or none: nothing is charged and no Mobile Money is offered.
+        for (const voucherWallet of [async () => ({ balance: 5, total: 20 }), async () => null]) {
+            const poor = fakes({ isMember: async () => true, voucherWallet })
+            const c = await press(poor.services, await start(ME, poor.services), '2', '1', '1', '1')
+            const result = await press(poor.services, c, '1')
+            assert.equal(result.end, true)
+            assert.doesNotMatch(result.message, /Approve/)
+            assert.equal(poor.paid.length, 0)
+        }
+        // No account and no shop (gate off): told to use a shop code, before any list.
+        const guest = fakes()
+        const guestEnd = await press(guest.services, await start(ME, guest.services), '2')
+        assert.equal(guestEnd.end, true)
+        assert.match(guestEnd.message, /shop code/)
+        // A wallet price that moved since the confirm screen is not charged.
+        const moved = fakes({ isMember: async () => true, voucherWallet: async () => ({ balance: 100, total: 25 }) })
+        const mc = await press(moved.services, await start(ME, moved.services), '2', '1', '1', '1')
+        assert.equal((await press(moved.services, mc, '1')).end, true)
+        assert.equal(moved.paid.length, 0)
+        // Switched off for this audience: an open session cannot reach it.
+        const off = fakes({ settings: async () => ({ enabled: true, shopCodeRequired: false, labels: { ...DEFAULT_MENU_LABELS, hidden: { normal: ['results'], shop: [] } } }) })
+        const stale: UssdState = { step: 'qty', product: 'results', typeId: 't1' }
+        assert.match((await advance(ME, stale, '1', off.services)).message, /Nothing available/)
+    }
     // A first-time payer whose charge asked for a code can dial again and type it.
     {
         const sent: string[] = []
@@ -244,10 +318,10 @@ async function main() {
             submitOtp: async (_m, code) => { sent.push(code); return code === '123456' ? 'ok' : ++tries >= 2 ? 'locked' : 'wrong' },
         })
         const home = await start(ME, otp.services)
-        assert.match(home.message, /2\. Enter code/)
+        assert.match(home.message, /3\. Enter code/)
         // The option only exists while a code is waiting.
         assert.doesNotMatch((await start(ME, fakes().services)).message, /Enter code/)
-        const prompt = await press(otp.services, home, '2')
+        const prompt = await press(otp.services, home, '3')
         assert.equal(prompt.state!.step, 'otp')
         assert.doesNotMatch(prompt.message, /PIN/i)
         // Anything that is not 4-8 digits never reaches Paystack.
@@ -297,7 +371,7 @@ async function main() {
         assert.doesNotMatch(shopLabel(name), FORBIDDEN, shopLabel(name))
     }
     for (const value of Object.values(TEXT)) {
-        const text = typeof value === 'function' ? (value as (...a: unknown[]) => string)(...(value === TEXT.confirm ? ['Yello', '5GB', ME, 10] : [10, 20])) : value
+        const text = typeof value === 'function' ? (value as (...a: unknown[]) => string)(...(value === TEXT.confirm ? ['Yello', '5GB', ME, 10] : value === TEXT.confirmVoucher ? ['2 x WAEC', ME, 10] : [10, 20])) : value
         assert.doesNotMatch(text, FORBIDDEN, text)
     }
     {
@@ -372,17 +446,17 @@ async function main() {
         assert.equal(serializeHidden(['afa', 'data']), 'data,afa')
         const open = await start(ME, fakes().services)
         assert.match(open.message, /1\. Buy a package/)
-        assert.deepEqual(open.state!.options, { '1': 'data' })
+        assert.deepEqual(open.state!.options, { '1': 'data', '2': 'results' })
 
         // Hidden on the main menu only: the main menu has nothing to offer, a shop menu still works.
-        const mainOff = hide(['data'], [])
+        const mainOff = hide(['data', 'results'], [])
         assert.equal((await start(ME, mainOff)).end, true)
         const shopHome = await start(ME, mainOff, { shopCode: 'AB12' })
         assert.equal(shopHome.end, false)
         assert.match(shopHome.message, /1\. Buy a package/)
 
         // Hidden on shop menus only: the reverse.
-        const shopOff = hide([], ['data'])
+        const shopOff = hide([], ['data', 'results'])
         assert.equal((await start(ME, shopOff, { shopCode: 'AB12' })).end, true)
         assert.equal((await start(ME, shopOff)).end, false)
 

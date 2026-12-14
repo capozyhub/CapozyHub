@@ -31,6 +31,12 @@ import { resolveMomoWallet } from '@/lib/momo-wallet'
 import { AIRTIME_NETWORK_KEY_MAP, quoteAirtime, resolveAirtimeLimits } from '@/lib/airtime-pricing'
 import { placeAirtimeOrder } from '@/lib/data-orders/place-airtime'
 import { sendAdminPushNotification } from '@/lib/push-service'
+import {
+    isRCEnabled, getMaxQuantity, getAvailableTypes, getAvailableCount, getTypeById,
+    priceVoucherOrder, purchaseWithWallet,
+} from '@/lib/results-checker-service'
+import { deliverVouchers } from '@/lib/results-checker-notification-service'
+import { computeShopRcCheckout, createPendingShopRcOrder, shopRcLimits } from '@/lib/shop-rc-checkout'
 import { TEXT, amountLabel } from './labels'
 import { storefrontGateOn } from './gate'
 import { rowsToMenuLabels, type MenuLabels } from './menu-labels'
@@ -216,10 +222,39 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         // channel 'ussd' adds the admin's USSD fee, so the quote and the charge match the list.
         computeShopCheckout(db, { shopSlug: shop.slug, packageId, guestPhone: recipient, orderType: 'data' } as any, { channel: 'ussd' })
 
+    // ── Results checker ──────────────────────────────────────────────────────
+    /** Voucher names are the admin's own; they are cut so a long one cannot fill the screen. */
+    const VOUCHER_NAME_MAX = 20
+    const voucherLabel = (quantity: number, name: string) => `${quantity} x ${name.slice(0, VOUCHER_NAME_MAX)}`
+
+    /** A member's price for this order, stock included, or null when it cannot be sold to them. */
+    async function memberVoucherPrice(user: Member, typeId: string, quantity: number) {
+        if (!(await isRCEnabled())) return null
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > (await getMaxQuantity())) return null
+        const type = await getTypeById(typeId)
+        if (!type || !type.is_active) return null
+        // The wallet sale takes vouchers from stock in one transaction; no stock, no sale.
+        if ((await getAvailableCount(typeId)) < quantity) return null
+        const role = effectiveRoleFromExpiry(user.role as any, user.agent_expires_at, user.dealer_expires_at)
+        try {
+            const { breakdown } = await priceVoucherOrder(db, { userId: user.id, userRole: role, type, quantity })
+            return breakdown.total > 0 ? { type, role, total: money(breakdown.total) } : null
+        } catch {
+            // Sub-agent pricing not set up, or a price below cost: not for sale.
+            return null
+        }
+    }
+
     /** The package of a direct sale, if it can still be sold. */
     async function sellable(packageId: string) {
         const pkg = await loadPackage(packageId)
         return pkg && !isNetworkOOS(await getAdminOOSNetworks(db), pkg.network) ? pkg : null
+    }
+
+    /** A voucher order whose charge never started is deleted, as the website does: it was never paid. */
+    async function dropOpenVoucherOrder(reference: string) {
+        if (!reference.startsWith('RC-')) return
+        await db.from('results_checker_orders').delete().eq('reference_code', reference).eq('payment_status', 'pending_payment')
     }
 
     /**
@@ -243,7 +278,10 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     const { error } = await db.from('ussd_otp_charges').insert({
                         reference, mobile: msisdn, expires_at: new Date(Date.now() + OTP_WINDOW_MINUTES * 60_000).toISOString(),
                     })
-                    if (error) console.error(`[USSD] charge ${reference} needs a code but it could not be saved: ${error.message}`)
+                    if (error) {
+                        console.error(`[USSD] charge ${reference} needs a code but it could not be saved: ${error.message}`)
+                        await dropOpenVoucherOrder(reference)
+                    }
                     // Housekeeping: rows are useless a day after they expire.
                     await db.from('ussd_otp_charges').delete().lt('expires_at', new Date(Date.now() - 24 * 3600_000).toISOString())
                 } else if (!data?.status || !['pay_offline', 'pending', 'success'].includes(status)) {
@@ -254,9 +292,11 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     if (reference.startsWith('USSD-')) {
                         await db.from('ussd_pending_orders').update({ status: 'expired' }).eq('payment_reference', reference).eq('status', 'pending')
                     }
+                    await dropOpenVoucherOrder(reference)
                 }
             } catch (e) {
                 console.error(`[USSD] charge ${reference} failed:`, e)
+                // The charge may already have started: the open order stays so a late payment can still settle it.
             }
         })())
     }
@@ -389,6 +429,44 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             return wallet ? { balance: Number(wallet.balance), total: quote.totalPaid } : null
         },
 
+        async voucherTypes(msisdn, shop) {
+            if (shop) {
+                if (!(await shopIsOpen(shop.id)) || !(await shopRcLimits())) return []
+            } else if (!(await isRCEnabled()) || !(await member(msisdn))) {
+                return []
+            }
+            // Only types in stock: a caller cannot be told when a backordered voucher arrives.
+            const types = await getAvailableTypes()
+            return types
+                .filter(t => (t.available_count ?? 0) > 0)
+                .map(t => ({ id: t.id, name: t.name.slice(0, VOUCHER_NAME_MAX) }))
+        },
+
+        async voucherMax(shop) {
+            if (shop) return (await shopRcLimits())?.maxQuantity ?? null
+            return (await isRCEnabled()) ? getMaxQuantity() : null
+        },
+
+        async quoteVoucher(msisdn, typeId, quantity, recipient, shop) {
+            if (shop) {
+                if (!(await shopIsOpen(shop.id))) return null
+                const checkout = await computeShopRcCheckout(db, { shopId: shop.id, typeId, quantity, recipient })
+                return checkout.ok ? { size: voucherLabel(quantity, checkout.type.name), total: money(checkout.totalPesewas / 100) } : null
+            }
+            // No account, no wallet: a direct voucher sale has nothing to price.
+            const user = await member(msisdn)
+            const price = user && (await memberVoucherPrice(user, typeId, quantity))
+            return price ? { size: voucherLabel(quantity, price.type.name), total: price.total } : null
+        },
+
+        async voucherWallet(msisdn, typeId, quantity) {
+            const user = await member(msisdn)
+            const price = user && (await memberVoucherPrice(user, typeId, quantity))
+            if (!user || !price) return null
+            const { data: wallet } = await db.from('wallets').select('balance').eq('user_id', user.id).maybeSingle()
+            return wallet ? { balance: Number(wallet.balance), total: price.total } : null
+        },
+
         async isBlacklisted(phone) {
             return (await findBlacklistedPhones(db, [phone])).size > 0
         },
@@ -483,6 +561,18 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
 
             if (purchase.shop) {
                 if (!(await shopIsOpen(purchase.shop.id))) return { ok: false, message: TEXT.unavailable }
+                if (purchase.product === 'results') {
+                    // Re-priced here, and the open order is written before the charge so the
+                    // webhook can settle it. The shop owner's profit is credited by that webhook, after payment.
+                    const rc = await computeShopRcCheckout(db, {
+                        shopId: purchase.shop.id, typeId: purchase.typeId ?? '', quantity: purchase.quantity ?? 0, recipient: purchase.recipient,
+                    })
+                    if (!rc.ok || money(rc.totalPesewas / 100) !== purchase.total) return { ok: false, message: TEXT.unavailable }
+                    const order = await createPendingShopRcOrder(db, rc)
+                    if (!order) return { ok: false, message: TEXT.error }
+                    chargeAfterSession(order.reference, msisdn, wallet.provider, rc.totalPesewas, buildGuestEmail(msisdn), order.metadata)
+                    return { ok: true }
+                }
                 const checkout = purchase.product === 'airtime'
                     ? await shopAirtimeCheckout(purchase.shop, purchase.network, purchase.amount!, purchase.recipient)
                     : await shopCheckout(purchase.shop, purchase.packageId, purchase.recipient)
@@ -501,8 +591,8 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 return { ok: true }
             }
 
-            // Direct airtime is paid from a wallet, never by an unlinked Mobile Money charge.
-            if (purchase.product === 'airtime') return { ok: false, message: TEXT.unavailable }
+            // Direct airtime and vouchers are paid from a wallet, never by an unlinked Mobile Money charge.
+            if (purchase.product !== 'data') return { ok: false, message: TEXT.unavailable }
             // The number picks the price only. The sale is not linked to its account: see the top.
             const pkg = await sellable(purchase.packageId)
             const quote = pkg && (await momoQuote(msisdn, pkg))
@@ -532,6 +622,39 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
 
         async payWallet(msisdn, purchase) {
             const user = await member(msisdn)
+
+            if (purchase.product === 'results') {
+                // Re-priced here: the screen is never trusted. One database transaction debits the
+                // wallet and assigns the vouchers; they are sent by SMS (and email), never shown on screen.
+                const price = user && (await memberVoucherPrice(user, purchase.typeId ?? '', purchase.quantity ?? 0))
+                if (!user || !price || price.total !== purchase.total) return { ok: false, message: TEXT.unavailable }
+                try {
+                    const customerName = user.first_name || null
+                    const result = await purchaseWithWallet({
+                        userId: user.id, userRole: price.role, typeId: price.type.id, quantity: purchase.quantity!,
+                        customerPhone: purchase.recipient, customerEmail: user.email, customerName,
+                        referenceCode: `RC-USSD-${newToken()}`, source: 'ussd', dedupeSeconds: 30, expectedTotal: purchase.total,
+                    })
+                    if (result.duplicate) return { ok: false, message: TEXT.alreadyDone }
+                    waitUntil(deliverVouchers(
+                        { ...result.order, customer_phone: purchase.recipient, customer_email: user.email, customer_name: customerName } as any,
+                        result.vouchers,
+                    ).catch(e => console.error('[USSD] voucher delivery failed:', e)))
+                    return { ok: true }
+                } catch (e: any) {
+                    switch (e?.message) {
+                        case 'INSUFFICIENT_BALANCE': return { ok: false, message: TEXT.lowBalance }
+                        case 'INSUFFICIENT_INVENTORY': return { ok: false, message: TEXT.soldOut }
+                        case 'RECENT_DUPLICATE':
+                        case 'REFERENCE_IN_USE': return { ok: false, message: TEXT.alreadyDone }
+                        case 'PRICE_CHANGED':
+                        case 'VOUCHER_TYPE_NOT_FOUND':
+                        case 'SUB_AGENT_PRICING_UNAVAILABLE': return { ok: false, message: TEXT.unavailable }
+                    }
+                    console.error('[USSD] voucher wallet purchase failed:', e?.message)
+                    return { ok: false, message: TEXT.error }
+                }
+            }
 
             if (purchase.product === 'airtime') {
                 // Re-priced here: the screen is never trusted. Delivery is manual, from /admin/airtime.

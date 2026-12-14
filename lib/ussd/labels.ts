@@ -90,7 +90,14 @@ export const TEXT = {
     badAmount: 'That amount is not valid. Enter it again:\n0. Back',
     amountRange: (min: number, max: number) => `The amount must be from ${min} to ${max}. Enter it again:\n0. Back`,
     fromWallet: `Paid from your ${BRAND.walletName}`,
-    airtimeNeedsWallet: `This is paid from a ${BRAND.walletName}. Dial again with a shop code to pay with Mobile Money.`,
+    /** Airtime, results checker and registration with no shop are paid from a wallet only. */
+    needsWallet: `This is paid from a ${BRAND.walletName}. Dial again with a shop code to pay with Mobile Money.`,
+    enterQuantity: (max: number) => `How many? (1 to ${max}):\n0. Back`,
+    badQuantity: (max: number) => `Enter a whole number from 1 to ${max}:\n0. Back`,
+    soldOut: 'Sold out. Please try again later.',
+    /** `what` is "2 x WAEC": the admin's own voucher name. The voucher is sent by SMS, never shown on screen. */
+    confirmVoucher: (what: string, phone: string, total: number) =>
+        `${what}\nSent by SMS to: ${phone}\nTotal: ${amountLabel(total)}`,
     howToPay: (total: number) => `Pay with:\n1. Mobile Money ${amountLabel(total)}`,
     walletOption: (total: number, balance: number) => `2. ${BRAND.walletName} ${amountLabel(total)} (has ${amountLabel(balance)})`,
     payCancel: '0. Cancel',
@@ -105,5 +112,6 @@ export const TEXT = {
     otpLocked: 'Too many wrong codes. Please buy again.',
     otpExpired: 'This code has expired. Please buy again.',
     walletPaid: `Paid from your ${BRAND.walletName}. Your request is being processed.`,
+    voucherPaid: `Paid from your ${BRAND.walletName}. Your voucher will be sent to you.`,
     alreadyDone: 'This request was already submitted.',
 } as const
