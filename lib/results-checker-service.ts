@@ -598,6 +598,40 @@ async function repairSubAgentRcEarning(db: any, existingOrder: any, reference: s
 }
 
 /**
+ * Pays the shop owner's markup for a PAID results-checker order. Values come from the server
+ * created order row, never from Paystack metadata. The RPC is idempotent on the reference, so
+ * calling it again on every replay is safe and is how a failed first attempt gets repaired.
+ * A failure is logged and recorded as a security event so it cannot vanish. Never throws.
+ */
+async function creditRcShopProfit(db: any, order: any, reference: string): Promise<void> {
+    try {
+        const shopId: string | null = order?.shop_id ?? null
+        const markup = Number(order?.shop_markup) || 0
+        const qty = Number(order?.quantity) || 1
+        if (!shopId || markup <= 0) return
+        const { data, error } = await db.rpc('credit_shop_ussd_profit', {
+            p_shop_id:     shopId,
+            p_profit:      markup * qty,
+            p_ussd_ref:    `RC-SHOP-CREDIT-${reference}`,
+            p_description: `RC sale: ${qty}x ${order?.type_name || 'Voucher'}`,
+        })
+        if (error || data?.success === false) {
+            const message = error?.message ?? data?.message ?? null
+            console.error(`[RC Webhook] Shop profit credit failed for ${reference}:`, message)
+            await db.from('security_events').insert({
+                event_type: 'rc_profit_credit_failed',
+                reference,
+                shop_id: shopId,
+                order_type: 'results_checker',
+                detail: { rpc_message: message },
+            }).then(({ error: e }: any) => { if (e) console.error('[RC Webhook] security_events insert failed:', e) })
+        }
+    } catch (e) {
+        console.error(`[RC Webhook] Shop profit credit threw for ${reference}:`, e)
+    }
+}
+
+/**
  * Processes a successful Paystack payment for an RC storefront order.
  * Called by the webhook when reference starts with 'RC-'.
  * Mirrors processShopOrder from lib/shop-order-processor.ts.
@@ -649,6 +683,9 @@ export async function processRCShopOrder(
             // second copy.
             await repairSubAgentRcEarning(db, existingOrder, reference)
                 .catch((e: any) => console.error('[RC Webhook] replay repair threw:', e))
+            // The shop credit is retried on every replay: if the first attempt failed, this is
+            // the only chance to pay the owner. Safe to repeat, the credit is keyed on the reference.
+            await creditRcShopProfit(db, existingOrder, reference)
             return { success: true, orderId: existingOrder.id, isDuplicate: true }
         }
 
@@ -696,6 +733,7 @@ export async function processRCShopOrder(
             // caller reaches — if the winning attempt's earning write failed, retry it here.
             await repairSubAgentRcEarning(db, existingOrder, reference)
                 .catch((e: any) => console.error('[RC Webhook] replay repair threw:', e))
+            await creditRcShopProfit(db, existingOrder, reference)
             return { success: true, orderId, isDuplicate: true }
         }
 
@@ -705,18 +743,7 @@ export async function processRCShopOrder(
         // come from the server-created order row (never client metadata), like the amount check.
         // Runs before the backorder return below so the owner is paid at confirmation regardless
         // of stock; the RPC's UNIQUE ussd_ref makes repeat calls (webhook + status poll) safe.
-        const creditShopId: string | null = (existingOrder as any)?.shop_id ?? null
-        const creditMarkup = Number((existingOrder as any)?.shop_markup) || 0
-        const creditQty = Number((existingOrder as any)?.quantity) || 1
-        if (creditShopId && creditMarkup > 0) {
-            const { error: creditErr } = await db.rpc('credit_shop_ussd_profit', {
-                p_shop_id:     creditShopId,
-                p_profit:      creditMarkup * creditQty,
-                p_ussd_ref:    `RC-SHOP-CREDIT-${reference}`,
-                p_description: `RC sale: ${creditQty}x ${(existingOrder as any)?.type_name || 'Voucher'}`,
-            })
-            if (creditErr) console.error(`[RC Webhook] Shop profit credit error for ${reference}:`, creditErr)
-        }
+        await creditRcShopProfit(db, existingOrder, reference)
 
         // 4c. Resolve type/qty from the SERVER order row NOW (moved up from what was step 5,
         // which otherwise re-derived these fresh right before voucher assignment) — never client
