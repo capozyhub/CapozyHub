@@ -215,6 +215,8 @@ const rateLimiters = REDIS_CONFIGURED ? {
     shopChargePoll: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(60, '1 m'), prefix: 'czh:shopChargePoll' }),
     // ── Webhooks ──────────────────────────────────────────────
     webhook: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(20, '1 m'), prefix: 'czh:webhook' }),
+    // Moolre sends callbacks from a few fixed IPs, including bursts of retries: allow more than the shared webhook bucket.
+    moolreWebhook: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(120, '1 m'), prefix: 'czh:moolreWebhook' }),
     // ── User actions ──────────────────────────────────────────
     user: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(60, '1 m'), prefix: 'czh:user' }),
     userUpgrade: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(10, '10 m'), prefix: 'czh:userUpgrade' }),
@@ -796,6 +798,9 @@ export async function middleware(request: NextRequest) {
             identifier = ip
         } else if (pathname === '/api/webhooks/paystack-transfer-approval') {
             limiter = rateLimiters.webhook
+            identifier = ip
+        } else if (pathname === '/api/webhooks/moolre') {
+            limiter = rateLimiters.moolreWebhook
             identifier = ip
         } else if (pathname === '/api/airtime/create') {
             limiter = rateLimiters.airtimeCreate

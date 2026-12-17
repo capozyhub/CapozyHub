@@ -1,13 +1,24 @@
 /**
- * Catches direct USSD payments whose webhook never arrived. Asks Paystack about each open
+ * Catches direct USSD payments whose webhook never arrived. Asks the gateway each one was charged on about each open
  * pending order and settles, or closes, it. Shop USSD sales use SHOP- references and follow
  * the storefront's webhook path.
  */
-import { fetchPaystackStatus } from '@/lib/payment-reconciliation'
+import { checkReferenceStatus, gatewayFor, type GatewayId, type GatewayStatus } from '@/lib/payments/gateway'
 import { processUssdOrder } from './order'
 
-const TERMINAL = new Set(['failed', 'abandoned', 'reversed'])
 const AGE_OUT_MS = 24 * 60 * 60 * 1000
+
+/**
+ * What to do with an open order, given what the gateway it was charged on says.
+ * Paystack answers "not found" for a charge it never created, so an old unreachable Paystack row closes.
+ * A Moolre lookup failure is transient (or its status call failed), so it never closes a row.
+ */
+export function reconcileDecision(a: { state: GatewayStatus['state']; gateway: GatewayId; old: boolean }): 'settle' | 'close' | 'leave' {
+    if (a.state === 'success') return 'settle'
+    if (a.state === 'failed') return 'close'
+    if (a.state === 'pending') return a.old ? 'close' : 'leave'
+    return a.gateway === 'paystack' && a.old ? 'close' : 'leave'
+}
 
 export async function reconcileUssdPayments(db: any, limit = 20) {
     const result = { checked: 0, settled: 0, closed: 0, errors: 0 }
@@ -33,15 +44,17 @@ export async function reconcileUssdPayments(db: any, limit = 20) {
     for (const row of data ?? []) {
         result.checked++
         const old = Date.now() - new Date(row.created_at).getTime() > AGE_OUT_MS
-        const status = await fetchPaystackStatus(row.payment_reference)
-        if (status.paystackStatus === 'success') {
-            const settled = await processUssdOrder(row.payment_reference, Number(status.raw?.amount), db)
+        // Ask the gateway this order was charged on (Paystack, or Moolre), never the current toggle.
+        let gateway: GatewayId
+        try { gateway = await gatewayFor(row.payment_reference, db) } catch { result.errors++; continue }
+        const status = await checkReferenceStatus(row.payment_reference, { db })
+        const action = reconcileDecision({ state: status.state, gateway, old })
+        if (action === 'settle' && status.tx) {
+            const settled = await processUssdOrder(row.payment_reference, Number(status.tx.amount), db)
             if (settled.success) result.settled++
             else result.errors++
-        } else if (status.paystackStatus && TERMINAL.has(status.paystackStatus)) {
-            await close(row.id)
-        } else if (old) {
-            // Also covers a charge Paystack never created. Leaves the queue so it cannot starve newer rows.
+        } else if (action === 'close') {
+            // Also leaves the queue a charge the gateway never created, so it cannot starve newer rows.
             await close(row.id)
         }
     }
