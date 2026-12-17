@@ -4,6 +4,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
 import { StatCards } from './_components/stat-cards'
+import { GatewayToggle } from './_components/gateway-toggle'
 import { ReferenceLookup } from './_components/reference-lookup'
 import { PaymentsTable } from './_components/payments-table'
 import { PaystackReconcile } from './_components/paystack-reconcile'
@@ -81,7 +82,7 @@ export default function AdminPaymentsPage() {
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
           <h1 className="font-display text-2xl font-bold">Payments</h1>
-          <p className="text-muted-foreground text-sm">Find Paystack payments that are stuck and settle them here.</p>
+          <p className="text-muted-foreground text-sm">Choose who receives payments, and settle payments that are stuck.</p>
         </div>
         <div className="flex items-center gap-2">
           <div className="flex gap-1">
@@ -113,6 +114,7 @@ export default function AdminPaymentsPage() {
         </div>
       )}
 
+      <GatewayToggle />
       <StatCards stats={stats} source={source} />
       <ReferenceLookup onResolved={refreshAll} />
 
