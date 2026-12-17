@@ -165,7 +165,7 @@ export default function AdminUssdPage() {
                         <section className="neu-raised rounded-[2rem] p-6">
                             <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); patch({ settings: { ussd_fee_percent: Number(fee), ussd_shop_activation_fee: Number(activationFee) } }, 'Fees saved') }}>
                                 <h2 className="font-display text-xl font-bold tracking-tight">Fees</h2>
-                                <TextField id="ussd_fee" label="USSD fee (%)" value={fee} onChange={setFee} hint="Added on top of the price for every USSD sale, direct and shop. Shop sales also carry the storefront payment fee." />
+                                <TextField id="ussd_fee" label="USSD fee (%)" value={fee} onChange={setFee} hint="Added on top of the price of every USSD sale paid by Mobile Money: data, airtime, results checker and AFA registration. Data paid from the Capozy Wallet carries it too. Until you save a value it follows the shop payment fee (1.95%). Enter 0 for none." />
                                 <TextField id="ussd_activation" label="Shop code activation fee (GH₵)" value={activationFee} onChange={setActivationFee} />
                                 <ClayButton type="submit" loading={saving}>Save fees</ClayButton>
                             </form>

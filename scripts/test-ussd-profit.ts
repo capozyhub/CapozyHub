@@ -49,5 +49,17 @@ check('shop order replay repairs the credit', sop.includes('repairOpenOrder'))
 const afa = read('lib/shop-afa-order-processor.ts')
 check('AFA profit is credited after the order insert', afa.indexOf("rpc('credit_shop_afa_profit'") > afa.indexOf("from('afa_orders')"))
 
+// 7. The USSD fee is the admin's, never the shop's: it is added to the charge and verified against
+// server-held values, and it is not part of any profit figure.
+const afaCheckout = read('lib/shop-afa-checkout.ts')
+check('AFA total carries the USSD fee', afaCheckout.includes('sellingPrice + paystackFee + ussdFee'))
+check('AFA profit excludes the USSD fee', /profit,\s*\n\s*ussdFee/.test(afaCheckout) && !afaCheckout.includes('profit + ussdFee'))
+check('AFA webhook expects the staged USSD fee', afa.includes('stagedPaystackFee + stagedUssdFee'))
+const rcCheckout = read('lib/shop-rc-checkout.ts')
+check('RC order total includes the USSD fee', rcCheckout.includes('total_paid: checkout.totalPesewas / 100'))
+check('RC shop markup excludes the USSD fee', rcCheckout.includes('shop_markup: breakdown.shopMarkup'))
+check('airtime webhook accepts the USSD fee', sop.includes('originalAmount + feeAmount + ussdFeeOf'))
+check('airtime shop fee split excludes the USSD fee', sop.includes('totalFeeAmount - airtimeUssdFee'))
+
 if (failed) { console.error(`${failed} USSD profit check(s) failed`); process.exit(1) }
 console.log('USSD profit: all checks passed')

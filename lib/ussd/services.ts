@@ -26,8 +26,9 @@ import { findBlacklistedPhones } from '@/lib/data-orders/guards'
 import { phoneLookupVariants } from '@/lib/data-orders/phone'
 import { placeDataOrders } from '@/lib/data-orders/place'
 import { triggerFulfillment } from '@/lib/fulfillment-trigger'
-import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack, resolveShopDataFees, shopDataTotal } from '@/lib/shop-checkout'
+import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack, resolveShopDataFees, shopDataTotal, readUssdFeePercent } from '@/lib/shop-checkout'
 import { resolveMomoWallet } from '@/lib/momo-wallet'
+import { startMomoCharge, submitMomoOtp, type MomoNetwork } from '@/lib/payments/gateway'
 import { AIRTIME_NETWORK_KEY_MAP, quoteAirtime, resolveAirtimeLimits } from '@/lib/airtime-pricing'
 import { placeAirtimeOrder } from '@/lib/data-orders/place-airtime'
 import { sendAdminPushNotification } from '@/lib/push-service'
@@ -119,9 +120,8 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
     }
 
     async function withFee(base: number) {
-        const raw = Number((await allSettings()).ussd_fee_percent ?? 0)
-        const percent = Number.isFinite(raw) && raw > 0 ? raw : 0
-        return money(base * (1 + percent / 100))
+        // The same percent the storefront processor and the shop quotes use: the admin's, or the shop Paystack fee.
+        return money(base * (1 + (await readUssdFeePercent(db)) / 100))
     }
 
     /** What a Mobile Money sale from this number costs, or null when it cannot be sold. */
@@ -298,15 +298,18 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         waitUntil((async () => {
             await new Promise(resolve => setTimeout(resolve, 4000))
             try {
-                const res = await fetch('https://api.paystack.co/charge', {
-                    method: 'POST',
-                    headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email, amount: pesewas, currency: 'GHS', reference, mobile_money: { phone: msisdn, provider }, metadata }),
-                })
-                const data = await res.json()
-                const status = data?.data?.status
-                if (data?.status && status === 'send_otp') {
-                    // A first-time payer: Paystack texts them a code. The session is closed, so the
+                // The active gateway (Paystack or Moolre) takes the charge and records which one it was.
+                const { result } = await startMomoCharge({
+                    reference, amountGhs: pesewas / 100, email, phone: msisdn, network: provider as MomoNetwork, metadata,
+                }, { flow: 'ussd' })
+                // A timeout or network error: the prompt may already be out. Leave the open order so a late payment can settle it.
+                if (result.kind === 'unknown') {
+                    console.error(`[USSD] charge ${reference} outcome unknown; the open order stays`)
+                    return
+                }
+                const status = result.status
+                if (result.kind === 'otp') {
+                    // A first-time payer gets a code by SMS. The session is closed, so the
                     // charge waits here, with its order still open, until they dial again and type it.
                     const { error } = await db.from('ussd_otp_charges').insert({
                         reference, mobile: msisdn, expires_at: new Date(Date.now() + OTP_WINDOW_MINUTES * 60_000).toISOString(),
@@ -317,11 +320,11 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     }
                     // Housekeeping: rows are useless a day after they expire.
                     await db.from('ussd_otp_charges').delete().lt('expires_at', new Date(Date.now() - 24 * 3600_000).toISOString())
-                } else if (!data?.status || !['pay_offline', 'pending', 'success'].includes(status)) {
+                } else if (result.kind === 'failed' || !['pay_offline', 'pending', 'success'].includes(status)) {
                     // send_pin and friends cannot be answered once the session is closed,
                     // and nobody can be told on screen. Log it plainly and close the pending row so
                     // it does not sit open for two hours.
-                    console.error(`[USSD] charge ${reference} could not start (${status ?? data?.message ?? 'unknown'}); the caller was not prompted`)
+                    console.error(`[USSD] charge ${reference} could not start (${status || 'unknown'}); the caller was not prompted`)
                     if (reference.startsWith('USSD-')) {
                         await db.from('ussd_pending_orders').update({ status: 'expired' }).eq('payment_reference', reference).eq('status', 'pending')
                     }
@@ -516,7 +519,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             if (shop) {
                 if (!(await shopIsOpen(shop.id))) return null
                 // The website's own checks: the same validator, prices and shop rules.
-                const checkout = await computeShopAfaCheckout(db, { shopSlug: shop.slug, guestPhone: phone, formData: toFormData(form, phone) })
+                const checkout = await computeShopAfaCheckout(db, { shopSlug: shop.slug, guestPhone: phone, formData: toFormData(form, phone) }, { channel: 'ussd' })
                 return checkout.ok ? { size: 'AFA registration', total: money(checkout.totalAmountPesewas / 100) } : null
             }
             const user = await member(msisdn)
@@ -582,26 +585,22 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             if (takeError) throw new Error(`USSD code attempt failed: ${takeError.message}`)
             if (!taken) return 'locked'
 
-            // Never log the code or Paystack's reply: only whether it worked.
-            // If Paystack cannot be reached the payer did nothing wrong: give the attempt back.
+            // Never log the code or the gateway's reply: only whether it worked.
+            // If the gateway cannot be reached the payer did nothing wrong: give the attempt back.
             const giveBack = () => db.rpc('refund_ussd_otp_attempt', { p_reference: open.reference, p_mobile: msisdn })
-            let res: Response
+            // Goes to the gateway this charge started on (Paystack or Moolre).
+            let out
             try {
-                res = await fetch('https://api.paystack.co/charge/submit_otp', {
-                    method: 'POST',
-                    headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ reference: open.reference, otp }),
-                })
+                out = await submitMomoOtp(open.reference, otp)
             } catch {
                 await giveBack()
-                throw new Error('Paystack code check could not be reached')
+                throw new Error('Payment code check could not be reached')
             }
-            if (res.status >= 500) {
+            if (out.outcome === 'unavailable') {
                 await giveBack()
-                throw new Error(`Paystack code check unavailable (${res.status})`)
+                throw new Error('Payment code check unavailable')
             }
-            const body = await res.json().catch(() => null)
-            if (body?.status && ['success', 'pay_offline', 'pending'].includes(body?.data?.status)) {
+            if (out.outcome === 'accepted' && ['success', 'pay_offline', 'pending'].includes(out.status)) {
                 await db.from('ussd_otp_charges').update({ used: true }).eq('reference', open.reference)
                 return 'ok'
             }
@@ -643,7 +642,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     if (!purchase.afa) return { ok: false, message: TEXT.unavailable }
                     const afa = await computeShopAfaCheckout(db, {
                         shopSlug: purchase.shop.slug, guestPhone: purchase.recipient, formData: toFormData(purchase.afa, purchase.recipient),
-                    })
+                    }, { channel: 'ussd' })
                     if (!afa.ok || money(afa.totalAmountPesewas / 100) !== purchase.total) return { ok: false, message: TEXT.unavailable }
                     // SHOPAFA- is settled by the webhook (processShopAfaOrder), which credits the shop profit after payment.
                     const reference = `SHOPAFA-${afa.shop.id.slice(0, 8)}-${Date.now()}-${randomBytes(4).toString('hex')}`
@@ -652,7 +651,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     const { error } = await db.from('shop_afa_pending_orders').insert({
                         paystack_reference: reference, shop_id: afa.shop.id, guest_phone: afa.cleanPhone, guest_email: null,
                         order_payload: afa.metadataPayload.form_data, cost_price: afa.costPrice, selling_price: afa.sellingPrice,
-                        profit: afa.profit, paystack_fee: afa.metadataPayload.paystack_fee, status: 'awaiting_payment',
+                        profit: afa.profit, paystack_fee: afa.metadataPayload.paystack_fee, ussd_fee: afa.ussdFee, status: 'awaiting_payment',
                     })
                     if (error) {
                         console.error('[USSD] could not save the registration:', { code: error.code, message: error.message })

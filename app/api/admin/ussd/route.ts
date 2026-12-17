@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { validateAdminAccess } from '@/lib/auth-utils'
 import { createServerClient } from '@/lib/supabase'
+import { readUssdFeePercent } from '@/lib/shop-checkout'
 import { menuLabelsProblem } from '@/lib/ussd/labels'
 import {
     DEFAULT_NETWORK_LABELS, DEFAULT_PRODUCT_LABELS, MENU_NETWORKS, NETWORK_MAX, PRODUCT_NETWORKS, PRODUCTS, PRODUCT_MAX, SHARED,
@@ -45,8 +46,12 @@ export async function GET() {
         return NextResponse.json({ error: 'Could not load USSD settings' }, { status: 500 })
     }
 
+    const savedSettings: Record<string, string> = Object.fromEntries((settings.data ?? []).map((r: any) => [r.key, String(r.value)]))
+    // Never saved: show the fee that is really being charged (the shop payment fee), not a blank.
+    if (savedSettings.ussd_fee_percent === undefined) savedSettings.ussd_fee_percent = String(await readUssdFeePercent(db))
+
     return NextResponse.json({
-        settings: Object.fromEntries((settings.data ?? []).map((r: any) => [r.key, String(r.value)])),
+        settings: savedSettings,
         payments: payments.data,
         menuNames: {
             share: String((settings.data ?? []).find((r: any) => r.key === 'ussd_share_network_names')?.value) !== 'false',

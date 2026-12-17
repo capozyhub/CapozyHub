@@ -7,6 +7,7 @@ import { validateAfaRegistration } from '@/lib/afa-validation'
 import { validateGhanaianPhone } from '@/lib/phone-validation'
 import { AFA_PRICE_KEYS, resolveAfaPrice } from '@/lib/afa-pricing'
 import { roleFeeSettingKeys, resolveRoleFeeSetting } from '@/lib/pricing/shop-fee-resolver'
+import { readUssdFeePercent, ussdFeeOf } from '@/lib/shop-checkout'
 import { resolveSubAgentContext } from '@/lib/sub-agent-account'
 import { resolveSubAgentAfaCost } from '@/lib/sub-agent-afa-pricing'
 
@@ -23,6 +24,8 @@ export interface ShopAfaCheckoutResult {
     costPrice: number
     sellingPrice: number
     profit: number
+    /** The admin's USSD fee in cedis (0 off USSD). Added to the total, never to the profit. */
+    ussdFee: number
     totalAmountPesewas: number
     metadataPayload: Record<string, any>
 }
@@ -45,7 +48,11 @@ export function computeAfaShopPricing(costPrice: number, sellingPrice: number): 
  * Does NOT call Paystack and does NOT create any DB rows — pure computation,
  * matching computeShopCheckout's contract exactly.
  */
-export async function computeShopAfaCheckout(db: any, body: ShopAfaCheckoutInput): Promise<ShopAfaCheckoutResult | ShopAfaCheckoutError> {
+export async function computeShopAfaCheckout(
+    db: any,
+    body: ShopAfaCheckoutInput,
+    options: { channel?: 'ussd' } = {},
+): Promise<ShopAfaCheckoutResult | ShopAfaCheckoutError> {
     const { shopSlug, guestPhone, formData } = body
 
     if (!shopSlug || !guestPhone || !formData || typeof formData !== 'object') {
@@ -156,7 +163,9 @@ export async function computeShopAfaCheckout(db: any, body: ShopAfaCheckoutInput
     )
 
     const paystackFee = Math.round(sellingPrice * (paystackFeePercent / 100) * 100) / 100
-    const totalAmountPesewas = Math.round((sellingPrice + paystackFee) * 100)
+    // A USSD sale also carries the admin's USSD fee. It is not part of the shop's profit.
+    const ussdFee = options.channel === 'ussd' ? ussdFeeOf(sellingPrice, await readUssdFeePercent(db)) : 0
+    const totalAmountPesewas = Math.round((sellingPrice + paystackFee + ussdFee) * 100)
 
     return {
         ok: true,
@@ -165,6 +174,7 @@ export async function computeShopAfaCheckout(db: any, body: ShopAfaCheckoutInput
         costPrice,
         sellingPrice,
         profit,
+        ussdFee,
         totalAmountPesewas,
         metadataPayload: {
             order_type: 'afa',
@@ -172,6 +182,7 @@ export async function computeShopAfaCheckout(db: any, body: ShopAfaCheckoutInput
             cost_price: costPrice,
             profit,
             paystack_fee: paystackFee,
+            ...(ussdFee > 0 ? { ussd_fee: ussdFee } : {}),
             form_data: formData,
         },
     }

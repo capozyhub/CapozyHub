@@ -78,11 +78,39 @@ export function sanitizeForPaystack(text: string): string {
     return text.replace(/[\u{10000}-\u{10FFFF}]/gu, '').trim()
 }
 
-/** The admin's USSD fee percent (0 when unset or invalid). Always read from the DB, never from a request. */
+/** The shop Paystack fee percent every shop starts from, when no setting says otherwise. */
+export const DEFAULT_SHOP_PAYSTACK_FEE_PERCENT = 1.95
+
+/**
+ * The USSD fee percent from the admin's saved value. A fee that was never saved (or is not a
+ * valid percent) falls back to `fallback`; a saved 0 is a deliberate "no USSD fee" and stays 0.
+ */
+export function resolveUssdFeePercent(raw: unknown, fallback: number): number {
+    if (raw === null || raw === undefined || raw === '') return fallback
+    const n = Number(raw)
+    return Number.isFinite(n) && n >= 0 ? n : fallback
+}
+
+/** The USSD fee on one amount, to the pesewa, the same way the Paystack fee is rounded. */
+export function ussdFeeOf(amount: number, percent: number): number {
+    return Math.round(amount * (percent / 100) * 100) / 100
+}
+
+/**
+ * The admin's USSD fee percent. Always read from the DB, never from a request. Unless the admin
+ * has saved one, it follows the global shop Paystack fee, the fee a storefront sale already carries.
+ */
 export async function readUssdFeePercent(db: any): Promise<number> {
-    const { data } = await db.from('admin_settings').select('value').eq('key', 'ussd_fee_percent').maybeSingle()
-    const n = Number(data?.value ?? 0)
-    return Number.isFinite(n) && n > 0 ? n : 0
+    const [{ data: saved, error: savedError }, { data: rows, error: rowsError }] = await Promise.all([
+        db.from('admin_settings').select('value').eq('key', 'ussd_fee_percent').maybeSingle(),
+        db.from('shop_global_settings').select('key, value').in('key', roleFeeSettingKeys('customer', 'shop_paystack_fee_percent')),
+    ])
+    // A failed read must stop the sale, not quietly charge the default to an admin who saved 0.
+    if (savedError || rowsError) throw new Error(`USSD fee unavailable: ${(savedError ?? rowsError).message}`)
+    const map: Record<string, string> = {}
+    for (const row of (rows || [])) map[row.key] = row.value
+    const fallback = resolveRoleFeeSetting(map, 'customer', 'shop_paystack_fee_percent', DEFAULT_SHOP_PAYSTACK_FEE_PERCENT)
+    return resolveUssdFeePercent(saved?.value, fallback)
 }
 
 /**
@@ -92,7 +120,7 @@ export async function readUssdFeePercent(db: any): Promise<number> {
  */
 export function shopDataTotal(sellingPrice: number, paystackPercent: number, ussdPercent = 0) {
     const paystackFee = Math.round(sellingPrice * (paystackPercent / 100) * 100) / 100
-    const ussdFee = Math.round(sellingPrice * (ussdPercent / 100) * 100) / 100
+    const ussdFee = ussdFeeOf(sellingPrice, ussdPercent)
     return { paystackFee, ussdFee, totalPesewas: Math.round((sellingPrice + paystackFee + ussdFee) * 100) }
 }
 
@@ -291,8 +319,12 @@ export async function computeShopCheckout(db: any, body: ShopCheckoutInput, opti
         const totalFeeMultiplier = (shopFee + adminFee) / 100
         const feeAmount = numAmount * totalFeeMultiplier
         let actualAirtimeAmount = numAmount
+        // A USSD sale adds the admin's USSD fee on top, outside the shop/admin fee cap above.
+        // Only an exact-amount sale carries it: that is the only kind USSD sells.
+        const ussdPercent = options.channel === 'ussd' && useExactAmount ? await readUssdFeePercent(db) : 0
+        const ussdFee = ussdFeeOf(numAmount, ussdPercent)
         if (useExactAmount) {
-            totalAmount = Math.round((numAmount + feeAmount) * 100)
+            totalAmount = Math.round((numAmount + feeAmount + ussdFee) * 100)
         } else {
             totalAmount = Math.round(numAmount * 100)
             actualAirtimeAmount = Math.max(0, numAmount - feeAmount)
@@ -307,6 +339,9 @@ export async function computeShopCheckout(db: any, body: ShopCheckoutInput, opti
             airtime_amount: actualAirtimeAmount, selling_price: actualAirtimeAmount, cost_price: actualAirtimeAmount,
             profit, fee_amount: feeAmount, use_exact_amount: !!useExactAmount, original_amount: numAmount,
             bundle_preference: resolvedBundlePreference,
+            // The percent that was charged, so a fee change between the prompt and the webhook does
+            // not strand a paid order. The processor recomputes the total from the DB.
+            ...(options.channel === 'ussd' ? { ussd_fee: ussdFee, ussd_fee_percent: ussdPercent } : {}),
         }
     } else {
         const { data: pkg } = await db.from('data_packages').select('*').eq('id', packageId).eq('is_available', true).single()

@@ -199,7 +199,7 @@ export async function processShopAfaOrder(
         // 2. Resolve the staged KYC payload + the price the guest was actually quoted.
         const { data: pending, error: pendingError } = await db
             .from('shop_afa_pending_orders')
-            .select('id, shop_id, guest_phone, guest_email, order_payload, cost_price, selling_price, profit, status, paystack_fee')
+            .select('id, shop_id, guest_phone, guest_email, order_payload, cost_price, selling_price, profit, status, paystack_fee, ussd_fee')
             .eq('paystack_reference', reference)
             .maybeSingle()
 
@@ -300,7 +300,10 @@ export async function processShopAfaOrder(
 
             stagedPaystackFee = Math.round(stagedSellingPrice * (paystackFeePercent / 100) * 100) / 100
         }
-        const expectedTotalPesewas = Math.round((stagedSellingPrice + stagedPaystackFee) * 100)
+        // A USSD sale also staged the admin's USSD fee (0 on every other sale). Like the price, it was
+        // written by the server before the charge, so it is trusted here, never taken from metadata.
+        const stagedUssdFee = Number(pending.ussd_fee) || 0
+        const expectedTotalPesewas = Math.round((stagedSellingPrice + stagedPaystackFee + stagedUssdFee) * 100)
         if (Math.abs(paidAmountPesewas - expectedTotalPesewas) > 5) {
             console.error(`[Shop AFA Processor] AMOUNT MISMATCH: Ref ${reference}, paid ${paidAmountPesewas}, expected ${expectedTotalPesewas}`)
             return { success: false, error: 'Payment amount mismatch' }

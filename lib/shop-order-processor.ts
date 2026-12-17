@@ -9,7 +9,7 @@ import { resolveSubAgentContext } from '@/lib/sub-agent-account'
 import { resolveSubAgentDataCost } from '@/lib/sub-agent-data-pricing'
 import { recordPendingSubAgentEarning } from '@/lib/sub-agent-earnings'
 import { repairSubAgentEarning } from '@/lib/sub-agent-earning-repair'
-import { resolveMashupShopFee, readUssdFeePercent, shopDataTotal } from '@/lib/shop-checkout'
+import { resolveMashupShopFee, readUssdFeePercent, shopDataTotal, ussdFeeOf } from '@/lib/shop-checkout'
 import { fulfillOrder as rexamartFulfillOrder, isRexamartConfigured } from '@/lib/rexamart-service'
 import { claimForDispatchByShopOrderId, acceptDispatch, releaseClaim } from '@/lib/dispatch-claim'
 import { shopMirrorReference, shopMirrorReferenceCandidates } from '@/lib/shop-mirror-reference'
@@ -238,6 +238,8 @@ export async function processShopOrder(
         // Hoisted so the airtime_orders insert can split totalFeeAmount into admin vs shop portions
         let airtimeShopFeeRate  = 0
         let airtimeAdminFeeRate = 0
+        // The USSD fee part of an airtime total (0 off USSD): admin revenue, never the shop's fee.
+        let airtimeUssdFee = 0
 
         if (metadata.order_type === 'airtime' || metadata.order_type === 'mashup') {
             const feePrefix = metadata.order_type === 'mashup' ? 'mashup' : 'airtime'
@@ -263,14 +265,24 @@ export async function processShopOrder(
             
             const totalFeeMultiplier = (shopFee + adminFee) / 100
             const feeAmount = originalAmount * totalFeeMultiplier
-            
+
             let actualAirtimeAmount = originalAmount
             const exactFlag = metadata.use_exact_amount
             const isExact = exactFlag === true || String(exactFlag) === 'true'
-            
+
             if (isExact || exactFlag === undefined) {
                 // If it's an old pending order without the flag, it behaves like exact mode
-                expectedTotalPesewas = Math.round((originalAmount + feeAmount) * 100)
+                // A USSD sale also carries the admin's USSD fee (re-read here; the percent that was
+                // charged is accepted too, in case the admin changed it between the prompt and now).
+                // It only selects between totals recomputed from the DB amount, so a forged one
+                // cannot lower the charge below the web price.
+                const ussdCandidates = [metadata.channel === 'ussd' ? await readUssdFeePercent(db) : 0]
+                const chargedUssd = Number(metadata.ussd_fee_percent)
+                if (metadata.channel === 'ussd' && Number.isFinite(chargedUssd) && chargedUssd >= 0 && chargedUssd <= 10) ussdCandidates.push(chargedUssd)
+                const airtimeTotals = ussdCandidates.map(p => ({ fee: ussdFeeOf(originalAmount, p), pesewas: Math.round((originalAmount + feeAmount + ussdFeeOf(originalAmount, p)) * 100) }))
+                const chosen = airtimeTotals.find(t => Math.abs(paidAmountPesewas - t.pesewas) <= 5) ?? airtimeTotals[0]
+                airtimeUssdFee = chosen.fee
+                expectedTotalPesewas = chosen.pesewas
             } else {
                 expectedTotalPesewas = Math.round(originalAmount * 100)
                 actualAirtimeAmount = Math.max(0, originalAmount - feeAmount)
@@ -553,13 +565,15 @@ export async function processShopOrder(
                 const totalFeeAmount = Math.max(0, totalPaidGHS - verifiedSellingPrice)
                 const totalFeeRate = verifiedSellingPrice > 0 ? (totalFeeAmount / verifiedSellingPrice) * 100 : 0
 
-                // Split fee into admin vs shop portions for transparent profit tracking
+                // Split fee into admin vs shop portions for transparent profit tracking. The USSD
+                // fee is set aside first: it is the admin's, so it must not shrink the shop's share.
+                const splitFeeAmount = Math.max(0, totalFeeAmount - airtimeUssdFee)
                 const totalFeeRate2 = airtimeShopFeeRate + airtimeAdminFeeRate
-                const adminFeeAmount = totalFeeRate2 > 0
-                    ? totalFeeAmount * (airtimeAdminFeeRate / totalFeeRate2)
-                    : totalFeeAmount
+                const adminFeeAmount = airtimeUssdFee + (totalFeeRate2 > 0
+                    ? splitFeeAmount * (airtimeAdminFeeRate / totalFeeRate2)
+                    : splitFeeAmount)
                 const shopFeeAmount = totalFeeRate2 > 0
-                    ? totalFeeAmount * (airtimeShopFeeRate / totalFeeRate2)
+                    ? splitFeeAmount * (airtimeShopFeeRate / totalFeeRate2)
                     : 0
 
                 // A4 — Read use_exact_amount from metadata instead of hardcoding false

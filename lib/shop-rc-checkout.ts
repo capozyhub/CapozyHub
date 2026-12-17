@@ -26,6 +26,7 @@ import { resolveSubAgentContext } from '@/lib/sub-agent-account'
 import { resolveSubAgentRcCost } from '@/lib/sub-agent-rc-pricing'
 import { isValidResultsCheckerPhone, normalizeResultsCheckerPhone } from '@/lib/results-checker-utils'
 import { validateGhanaianPhone } from '@/lib/phone-validation'
+import { readUssdFeePercent, ussdFeeOf } from '@/lib/shop-checkout'
 
 export type ShopRcCheckout =
     | { ok: false; reason: 'off' | 'shop' | 'type' | 'quantity' | 'stock' | 'phone' | 'price' }
@@ -40,6 +41,8 @@ export type ShopRcCheckout =
         breakdown: RCBreakdown
         /** Unit price including the shop's markup, as stored on the order. */
         unitPrice: number
+        /** The admin's USSD fee in cedis, included in totalPesewas. */
+        ussdFee: number
         totalPesewas: number
     }
 
@@ -114,7 +117,9 @@ export async function computeShopRcCheckout(
     }
     if (subAgentUnitPrice !== null) breakdown = applySubAgentRcOverride(breakdown, subAgentUnitPrice, quantity)
 
-    const totalPesewas = Math.round(breakdown.total * 100)
+    // The admin's USSD fee goes on top, as on a data sale. It is not part of the shop's markup.
+    const ussdFee = ussdFeeOf(breakdown.subtotal, await readUssdFeePercent(db))
+    const totalPesewas = Math.round((breakdown.total + ussdFee) * 100)
     if (!Number.isFinite(totalPesewas) || totalPesewas <= 0) return { ok: false, reason: 'price' }
 
     return {
@@ -127,6 +132,7 @@ export async function computeShopRcCheckout(
         cleanPhone,
         breakdown,
         unitPrice: breakdown.unitPrice + breakdown.shopMarkup,
+        ussdFee,
         totalPesewas,
     }
 }
@@ -148,7 +154,7 @@ export async function createPendingShopRcOrder(
             customer_phone: checkout.cleanPhone, customer_email: null,
             type_id: type.id, type_name: type.name, quantity: checkout.quantity,
             unit_price: checkout.unitPrice, cost_price_at_time: type.cost_price,
-            fee_amount: breakdown.paystackFee, total_paid: breakdown.total,
+            fee_amount: breakdown.paystackFee, total_paid: checkout.totalPesewas / 100,
             status: 'pending', payment_status: 'pending_payment', reference_code: reference,
             source: 'ussd_shop',
         })
@@ -167,7 +173,7 @@ export async function createPendingShopRcOrder(
             shop_id: checkout.shopId, shop_name: checkout.shopName, shop_slug: checkout.shopSlug,
             guest_phone: checkout.cleanPhone, guest_email: null,
             unit_price: checkout.unitPrice, shop_markup: breakdown.shopMarkup,
-            subtotal: breakdown.subtotal, paystack_fee: breakdown.paystackFee, total_charged: breakdown.total,
+            subtotal: breakdown.subtotal, paystack_fee: breakdown.paystackFee, ussd_fee: checkout.ussdFee, total_charged: checkout.totalPesewas / 100,
             channel: 'ussd',
         },
     }
