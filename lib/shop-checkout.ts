@@ -78,17 +78,13 @@ export function sanitizeForPaystack(text: string): string {
     return text.replace(/[\u{10000}-\u{10FFFF}]/gu, '').trim()
 }
 
-/** The shop Paystack fee percent every shop starts from, when no setting says otherwise. */
-export const DEFAULT_SHOP_PAYSTACK_FEE_PERCENT = 1.95
-
 /**
- * The USSD fee percent from the admin's saved value. A fee that was never saved (or is not a
- * valid percent) falls back to `fallback`; a saved 0 is a deliberate "no USSD fee" and stays 0.
+ * The USSD fee percent from the admin's saved value. No fee is the default: a value that was
+ * never saved, or is not a valid percent, is 0.
  */
-export function resolveUssdFeePercent(raw: unknown, fallback: number): number {
-    if (raw === null || raw === undefined || raw === '') return fallback
-    const n = Number(raw)
-    return Number.isFinite(n) && n >= 0 ? n : fallback
+export function resolveUssdFeePercent(raw: unknown): number {
+    const n = Number(raw ?? 0)
+    return Number.isFinite(n) && n > 0 ? n : 0
 }
 
 /** The USSD fee on one amount, to the pesewa, the same way the Paystack fee is rounded. */
@@ -96,21 +92,12 @@ export function ussdFeeOf(amount: number, percent: number): number {
     return Math.round(amount * (percent / 100) * 100) / 100
 }
 
-/**
- * The admin's USSD fee percent. Always read from the DB, never from a request. Unless the admin
- * has saved one, it follows the global shop Paystack fee, the fee a storefront sale already carries.
- */
+/** The admin's USSD fee percent (0 unless saved). Always read from the DB, never from a request. */
 export async function readUssdFeePercent(db: any): Promise<number> {
-    const [{ data: saved, error: savedError }, { data: rows, error: rowsError }] = await Promise.all([
-        db.from('admin_settings').select('value').eq('key', 'ussd_fee_percent').maybeSingle(),
-        db.from('shop_global_settings').select('key, value').in('key', roleFeeSettingKeys('customer', 'shop_paystack_fee_percent')),
-    ])
-    // A failed read must stop the sale, not quietly charge the default to an admin who saved 0.
-    if (savedError || rowsError) throw new Error(`USSD fee unavailable: ${(savedError ?? rowsError).message}`)
-    const map: Record<string, string> = {}
-    for (const row of (rows || [])) map[row.key] = row.value
-    const fallback = resolveRoleFeeSetting(map, 'customer', 'shop_paystack_fee_percent', DEFAULT_SHOP_PAYSTACK_FEE_PERCENT)
-    return resolveUssdFeePercent(saved?.value, fallback)
+    const { data, error } = await db.from('admin_settings').select('value').eq('key', 'ussd_fee_percent').maybeSingle()
+    // A failed read must stop the sale, not quietly drop a fee the admin set.
+    if (error) throw new Error(`USSD fee unavailable: ${error.message}`)
+    return resolveUssdFeePercent(data?.value)
 }
 
 /**

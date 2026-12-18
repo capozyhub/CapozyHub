@@ -23,15 +23,9 @@ for (const price of [1, 4.5, 9.99, 50, 120.5]) {
     assert.ok(shopDataTotal(price, 1.95, 2).totalPesewas >= shopDataTotal(price, 1.95).totalPesewas)
 }
 
-// The USSD fee percent: a saved value wins (a saved 0 is "no fee"), a never-saved one follows the shop Paystack fee.
-assert.equal(resolveUssdFeePercent(undefined, 1.95), 1.95)
-assert.equal(resolveUssdFeePercent(null, 1.95), 1.95)
-assert.equal(resolveUssdFeePercent('', 1.95), 1.95)
-assert.equal(resolveUssdFeePercent('abc', 1.95), 1.95)
-assert.equal(resolveUssdFeePercent('-1', 1.95), 1.95)
-assert.equal(resolveUssdFeePercent('0', 1.95), 0)
-assert.equal(resolveUssdFeePercent(0, 1.95), 0)
-assert.equal(resolveUssdFeePercent('2.5', 1.95), 2.5)
+// The USSD fee percent: no fee unless the admin saved a valid one.
+for (const unset of [undefined, null, '', 'abc', '-1', '0', 0]) assert.equal(resolveUssdFeePercent(unset), 0)
+assert.equal(resolveUssdFeePercent('2.5'), 2.5)
 
 // The fee on any amount (airtime, voucher subtotal, AFA price) is rounded to the pesewa.
 assert.equal(ussdFeeOf(10, 1.95), 0.2)
