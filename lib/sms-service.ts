@@ -1,11 +1,14 @@
 /**
  * SMS service (provider-neutral seam)
  *
- * Capozy Hub has no SMS provider wired yet. Every send goes through `sendSMS`, which returns a
- * clean "not configured" failure until a transport is registered with `registerSmsTransport`.
+ * Every send goes through `sendSMS`. The transport is the KiNG FLEXY GH SMS API
+ * (lib/sms-providers/kft-sms.ts), active when `SMS_API_KEY` is set. Without a key (or a transport
+ * registered with `registerSmsTransport`) it returns a clean "not configured" failure.
  * Callers already treat a failed send as non-fatal, so nothing breaks while SMS is off.
  * There is deliberately no provider fallback chain: one transport, registered once.
  */
+
+import { hasSmsApiKey, sendViaKftSms } from '@/lib/sms-providers/kft-sms'
 
 export interface SMSOptions {
     recipient: string
@@ -37,14 +40,16 @@ export function registerSmsTransport(next: SmsTransport | null) {
 }
 
 export function isSmsConfigured(): boolean {
-    return transport !== null
+    return transport !== null || hasSmsApiKey()
 }
 
 /** Send a single SMS. Never throws; returns `success: false` when no provider is configured. */
 export async function sendSMS(options: SMSOptions): Promise<SMSResult> {
-    if (!transport) return { success: false, error: 'SMS is not configured', provider: 'none' }
+    // An explicitly registered transport wins; otherwise the SMS_API_KEY provider is used.
+    const active = transport ?? (hasSmsApiKey() ? sendViaKftSms : null)
+    if (!active) return { success: false, error: 'SMS is not configured', provider: 'none' }
     try {
-        return await transport(options)
+        return await active(options)
     } catch (e: any) {
         return { success: false, error: e?.message || 'SMS send failed' }
     }
