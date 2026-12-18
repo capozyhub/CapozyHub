@@ -10,6 +10,9 @@ export const viewport: Viewport = {
 }
 import { Bricolage_Grotesque, Figtree } from 'next/font/google'
 import './globals.css'
+import './festive.css'
+import { FestiveGate } from '@/components/festive/festive-gate'
+import { FESTIVE_ENABLED, festiveBootScript } from '@/lib/festive'
 import { AuthProvider } from '@/contexts/auth-context'
 import { Toaster } from '@/components/ui/sonner'
 import { UpdatePrompt } from '@/components/update-prompt'
@@ -110,6 +113,7 @@ export default function RootLayout({
         <html lang="en" suppressHydrationWarning>
             <head>
                 <script dangerouslySetInnerHTML={{ __html: "(function(){try{var d=document.documentElement,n=navigator,m=n.deviceMemory,c=n.hardwareConcurrency,s=n.connection&&n.connection.saveData;if((m&&m<=2)||(c&&c<=4)||s||matchMedia('(prefers-reduced-data: reduce)').matches)d.setAttribute('data-perf','lite')}catch(e){}})()" }} />
+                {FESTIVE_ENABLED && <script dangerouslySetInnerHTML={{ __html: festiveBootScript() }} />}
                 <link rel="preload" href="/logo.png" as="image" />
             </head>
             <body className={`${body.variable} ${display.variable} ${body.className}`}>
@@ -158,6 +162,7 @@ export default function RootLayout({
                                 {children}
                                 <Toaster position="top-right" richColors />
                                 <UpdatePrompt />
+                                {FESTIVE_ENABLED && <FestiveGate />}
                             </UIProvider>
                     </AuthProvider>
                 </ThemeProvider>

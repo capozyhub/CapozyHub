@@ -1,0 +1,84 @@
+/* ── Festive season ────────────────────────────────────────────────────────
+   Active only while <html data-festive="christmas|newyear|winter"> (see lib/festive.ts).
+   Everything is drawn with background layers: no positioning, shadows or outlines change,
+   so fixed panels and focus rings behave as they do the rest of the year. */
+
+html[data-festive] {
+  --neu-bg: #E6E9ED;
+  --festive-sheen: rgba(255, 255, 255, 0.85);
+  --festive-icicles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='168' height='20'%3E%3Cpath fill='%23C3CCD8' d='M0 0H168V3L160 4 157 12 154 4 143 3 139 19 135 4 121 3 118 9 115 3 101 4 97 15 93 4 80 3 76 8 72 3 60 4 56 18 52 4 39 3 36 11 33 3 20 4 16 14 12 4 0 3Z'/%3E%3Cpath fill='%23FFFFFF' d='M0 0H168V2L139 2 138 12 137 2 57 2 56 11 55 2 0 2Z'/%3E%3C/svg%3E");
+  --festive-snowcap: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='11'%3E%3Cpath fill='%23FFFFFF' fill-opacity='.94' d='M0 0H120V4C114 4 113 9 109 9S104 3 96 4 88 7 80 5 72 3 67 5 65 11 61 11 57 5 52 4 42 7 34 5 24 3 19 5 17 8 13 8 8 4 0 4Z'/%3E%3C/svg%3E");
+}
+
+html[data-festive].dark {
+  --neu-bg: #12141A;
+  --festive-sheen: rgba(196, 214, 240, 0.09);
+  --festive-icicles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='168' height='20'%3E%3Cpath fill='%23DCE8FA' fill-opacity='.28' d='M0 0H168V3L160 4 157 12 154 4 143 3 139 19 135 4 121 3 118 9 115 3 101 4 97 15 93 4 80 3 76 8 72 3 60 4 56 18 52 4 39 3 36 11 33 3 20 4 16 14 12 4 0 3Z'/%3E%3C/svg%3E");
+}
+
+/* Frost: a pale sheen falling from the top edge of every raised surface and card. */
+html[data-festive] :is(.neu-raised-sm, .surface-pop) {
+  background-image: linear-gradient(180deg, var(--festive-sheen) 0, transparent 2.75rem);
+}
+
+/* Large cards also grow icicles (not pills, icon circles or rows). The admin console stays calm. */
+html[data-festive] :is(.neu-raised, .surface) {
+  background-image: linear-gradient(180deg, var(--festive-sheen) 0, transparent 5rem);
+}
+html[data-festive]:not([data-festive-area='admin']) :is(.surface, .neu-raised:is([class*='rounded-[2rem]'], [class*='rounded-3xl'])):not(button, a) {
+  background-image: var(--festive-icicles), linear-gradient(180deg, var(--festive-sheen) 0, transparent 5rem);
+  background-repeat: repeat-x, no-repeat;
+}
+
+/* Large cards on the black stages: cold moonlight with the same icicles, dimmed. */
+html[data-festive] .neu-night:is([class*='rounded-[2rem]'], [class*='rounded-3xl']) {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='168' height='20'%3E%3Cpath fill='%23DCE8FA' fill-opacity='.3' d='M0 0H168V3L160 4 157 12 154 4 143 3 139 19 135 4 121 3 118 9 115 3 101 4 97 15 93 4 80 3 76 8 72 3 60 4 56 18 52 4 39 3 36 11 33 3 20 4 16 14 12 4 0 3Z'/%3E%3C/svg%3E"),
+    linear-gradient(180deg, rgba(196, 214, 240, 0.12) 0, transparent 6rem);
+  background-repeat: repeat-x, no-repeat;
+}
+
+/* Buttons: snow settled on top, a glint of ice across the face. */
+html[data-festive] :is(.clay-gold, .clay-silver, .clay-black) {
+  background-repeat: repeat-x, no-repeat, no-repeat;
+  background-size: 120px 11px, 250% 100%, 100% 100%;
+  background-position: 0 0, 100% 0, 0 0;
+}
+html[data-festive] .clay-gold {
+  background-image:
+    var(--festive-snowcap),
+    linear-gradient(105deg, transparent 40%, rgba(255, 255, 255, 0.65) 50%, transparent 60%),
+    linear-gradient(145deg, #FFF0A0 0%, #F6C30F 45%, #F6A900 100%);
+}
+html[data-festive] .clay-silver {
+  background-image:
+    var(--festive-snowcap),
+    linear-gradient(105deg, transparent 40%, rgba(255, 255, 255, 0.95) 50%, transparent 60%),
+    linear-gradient(145deg, #FFFFFF 0%, #E9EEF5 50%, #C5CEDA 100%);
+}
+html[data-festive] .clay-black {
+  background-image:
+    var(--festive-snowcap),
+    linear-gradient(105deg, transparent 40%, rgba(196, 214, 240, 0.3) 50%, transparent 60%),
+    linear-gradient(145deg, #3A414D 0%, #12151B 55%, #000000 100%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-festive]:not([data-perf='lite']) :is(.clay-gold, .clay-silver, .clay-black) {
+    transition: box-shadow 180ms ease, transform 180ms ease, filter 180ms ease, background-position 700ms ease;
+  }
+  html[data-festive]:not([data-perf='lite']) :is(.clay-gold, .clay-silver, .clay-black):hover {
+    background-position: 0 0, 0 0, 0 0;
+  }
+
+  .festive-bulb { animation: festive-twinkle 2.4s ease-in-out infinite; }
+  .festive-greeting { animation: festive-rise 600ms cubic-bezier(0.16, 1, 0.3, 1) 500ms both; }
+  html[data-perf='lite'] :is(.festive-bulb, .festive-greeting) { animation: none; }
+}
+
+@keyframes festive-twinkle { 50% { opacity: 0.35; } }
+@keyframes festive-rise { from { opacity: 0; transform: translateY(1rem); } }
+
+@media print {
+  .festive-overlay { display: none !important; }
+}
