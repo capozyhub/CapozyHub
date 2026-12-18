@@ -82,10 +82,11 @@ export function getGateway(id: GatewayId, opts: Opts = {}): CollectionGateway {
 /** Charge a MoMo number on the flow's gateway and record which gateway it was, before anything is sent. */
 export async function startMomoCharge(
     input: ChargeInput,
-    opts: Opts & { flow: PaymentFlow },
+    opts: Opts & { flow: PaymentFlow; gateway?: GatewayId },
 ): Promise<{ result: ChargeResult; gateway: GatewayId }> {
     const db = opts.db ?? createServerClient()
-    let gateway = await getFlowGateway(opts.flow, db)
+    // A caller that already priced the sale for one gateway passes it, so a switch flipped in between cannot split them.
+    let gateway = opts.gateway ?? await getFlowGateway(opts.flow, db)
     // Moolre needs the payer, amount and metadata later (a code step, status polling, settling a shop order).
     const context = gateway === 'moolre'
         ? { phone: input.phone, network: input.network, amountGhs: input.amountGhs, metadata: input.metadata ?? {} }

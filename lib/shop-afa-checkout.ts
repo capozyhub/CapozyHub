@@ -51,7 +51,7 @@ export function computeAfaShopPricing(costPrice: number, sellingPrice: number): 
 export async function computeShopAfaCheckout(
     db: any,
     body: ShopAfaCheckoutInput,
-    options: { channel?: 'ussd' } = {},
+    options: { channel?: 'ussd'; noPaymentFees?: boolean } = {},
 ): Promise<ShopAfaCheckoutResult | ShopAfaCheckoutError> {
     const { shopSlug, guestPhone, formData } = body
 
@@ -158,13 +158,13 @@ export async function computeShopAfaCheckout(
     const paystackFeeMap: Record<string, string> = {}
     for (const row of (paystackFeeRows || [])) paystackFeeMap[row.key] = row.value
 
-    const paystackFeePercent = resolveRoleFeeSetting(
+    const paystackFeePercent = options.noPaymentFees ? 0 : resolveRoleFeeSetting(
         paystackFeeMap, ownerRole, 'shop_paystack_fee_percent', 1.95, shop.paystack_fee_percent
     )
 
     const paystackFee = Math.round(sellingPrice * (paystackFeePercent / 100) * 100) / 100
     // A USSD sale also carries the admin's USSD fee. It is not part of the shop's profit.
-    const ussdFee = options.channel === 'ussd' ? ussdFeeOf(sellingPrice, await readUssdFeePercent(db)) : 0
+    const ussdFee = options.channel === 'ussd' && !options.noPaymentFees ? ussdFeeOf(sellingPrice, await readUssdFeePercent(db)) : 0
     const totalAmountPesewas = Math.round((sellingPrice + paystackFee + ussdFee) * 100)
 
     return {

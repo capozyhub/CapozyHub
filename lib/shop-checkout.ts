@@ -33,6 +33,8 @@ export interface ShopCheckoutInput {
 export interface ShopCheckoutOptions {
     /** 'ussd' adds the admin's USSD fee to a data sale. */
     channel?: 'ussd'
+    /** True when the gateway takes its own fee from the payment (Moolre): no payment or USSD fee is added. */
+    noPaymentFees?: boolean
 }
 
 export interface ShopCheckoutResult {
@@ -112,7 +114,8 @@ export function shopDataTotal(sellingPrice: number, paystackPercent: number, uss
 }
 
 /** The shop's Paystack fee percent (same resolution as checkout) and, for USSD, the admin USSD fee. */
-export async function resolveShopDataFees(db: any, shopId: string, includeUssd: boolean) {
+export async function resolveShopDataFees(db: any, shopId: string, includeUssd: boolean, noPaymentFees = false) {
+    if (noPaymentFees) return { paystackPercent: 0, ussdPercent: 0 }
     const { data: shop } = await db
         .from('shop_profiles')
         .select('paystack_fee_percent, owner:users!shop_profiles_owner_id_fkey(role)')
@@ -308,7 +311,7 @@ export async function computeShopCheckout(db: any, body: ShopCheckoutInput, opti
         let actualAirtimeAmount = numAmount
         // A USSD sale adds the admin's USSD fee on top, outside the shop/admin fee cap above.
         // Only an exact-amount sale carries it: that is the only kind USSD sells.
-        const ussdPercent = options.channel === 'ussd' && useExactAmount ? await readUssdFeePercent(db) : 0
+        const ussdPercent = options.channel === 'ussd' && useExactAmount && !options.noPaymentFees ? await readUssdFeePercent(db) : 0
         const ussdFee = ussdFeeOf(numAmount, ussdPercent)
         if (useExactAmount) {
             totalAmount = Math.round((numAmount + feeAmount + ussdFee) * 100)
@@ -388,11 +391,11 @@ export async function computeShopCheckout(db: any, body: ShopCheckoutInput, opti
             if (sellingPrice <= 0 || profit <= 0) return { ok: false, status: 400, error: 'Invalid pricing configuration' }
         }
 
-        const paystackFeePercent = resolveRoleFeeSetting(
+        const paystackFeePercent = options.noPaymentFees ? 0 : resolveRoleFeeSetting(
             paystackFeeMap, ownerRole, 'shop_paystack_fee_percent', 1.95, shop.paystack_fee_percent
         )
 
-        const ussdPercent = options.channel === 'ussd' ? await readUssdFeePercent(db) : 0
+        const ussdPercent = options.channel === 'ussd' && !options.noPaymentFees ? await readUssdFeePercent(db) : 0
         const totals = shopDataTotal(sellingPrice, paystackFeePercent, ussdPercent)
         const paystackFee = totals.paystackFee
         totalAmount = totals.totalPesewas

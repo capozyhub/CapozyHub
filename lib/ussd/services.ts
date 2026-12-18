@@ -28,7 +28,7 @@ import { placeDataOrders } from '@/lib/data-orders/place'
 import { triggerFulfillment } from '@/lib/fulfillment-trigger'
 import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack, resolveShopDataFees, shopDataTotal, readUssdFeePercent } from '@/lib/shop-checkout'
 import { resolveMomoWallet } from '@/lib/momo-wallet'
-import { startMomoCharge, submitMomoOtp, type MomoNetwork } from '@/lib/payments/gateway'
+import { getFlowGateway, startMomoCharge, submitMomoOtp, type GatewayId, type MomoNetwork } from '@/lib/payments/gateway'
 import { AIRTIME_NETWORK_KEY_MAP, quoteAirtime, resolveAirtimeLimits } from '@/lib/airtime-pricing'
 import { placeAirtimeOrder } from '@/lib/data-orders/place-airtime'
 import { sendAdminPushNotification } from '@/lib/push-service'
@@ -119,7 +119,14 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         return found
     }
 
+    // Asked once per request, so the price shown and the charge sent always agree.
+    let gatewayCache: Promise<GatewayId> | null = null
+    const gateway = () => (gatewayCache ??= getFlowGateway('ussd', db))
+    /** Moolre takes its own fee from the payment, so USSD adds no payment fee of ours while it is on. */
+    const noPaymentFees = async () => (await gateway()) === 'moolre'
+
     async function withFee(base: number) {
+        if (await noPaymentFees()) return money(base)
         // The same percent the storefront processor and the shop quotes use: the admin's, or the shop Paystack fee.
         return money(base * (1 + (await readUssdFeePercent(db)) / 100))
     }
@@ -221,12 +228,12 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         return result.ok ? { ...result.quote, role } : null
     }
 
-    const shopAirtimeCheckout = (shop: ShopRef, network: string, amount: number, recipient: string) =>
-        computeShopCheckout(db, { shopSlug: shop.slug, orderType: 'airtime', network, amount: String(amount), useExactAmount: true, guestPhone: recipient } as any, { channel: 'ussd' })
+    const shopAirtimeCheckout = async (shop: ShopRef, network: string, amount: number, recipient: string) =>
+        computeShopCheckout(db, { shopSlug: shop.slug, orderType: 'airtime', network, amount: String(amount), useExactAmount: true, guestPhone: recipient } as any, { channel: 'ussd', noPaymentFees: await noPaymentFees() })
 
-    const shopCheckout = (shop: ShopRef, packageId: string, recipient: string) =>
+    const shopCheckout = async (shop: ShopRef, packageId: string, recipient: string) =>
         // channel 'ussd' adds the admin's USSD fee, so the quote and the charge match the list.
-        computeShopCheckout(db, { shopSlug: shop.slug, packageId, guestPhone: recipient, orderType: 'data' } as any, { channel: 'ussd' })
+        computeShopCheckout(db, { shopSlug: shop.slug, packageId, guestPhone: recipient, orderType: 'data' } as any, { channel: 'ussd', noPaymentFees: await noPaymentFees() })
 
     // ── Results checker ──────────────────────────────────────────────────────
     /** Voucher names are the admin's own; they are cut so a long one cannot fill the screen. */
@@ -301,7 +308,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 // The active gateway (Paystack or Moolre) takes the charge and records which one it was.
                 const { result } = await startMomoCharge({
                     reference, amountGhs: pesewas / 100, email, phone: msisdn, network: provider as MomoNetwork, metadata,
-                }, { flow: 'ussd' })
+                }, { flow: 'ussd', gateway: await gateway() })
                 // A timeout or network error: the prompt may already be out. Leave the open order so a late payment can settle it.
                 if (result.kind === 'unknown') {
                     console.error(`[USSD] charge ${reference} outcome unknown; the open order stays`)
@@ -406,7 +413,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                 const prices = new Map<string, number>((rows ?? []).map((r: any) => [r.package_id, Number(r.selling_price)]))
                 // Show what the caller will actually pay (price + Paystack fee + USSD fee), the same
                 // figure the confirm screen and the charge use.
-                const fees = await resolveShopDataFees(db, shop.id, true)
+                const fees = await resolveShopDataFees(db, shop.id, true, await noPaymentFees())
                 return packages
                     .filter((p: any) => (prices.get(p.id) ?? 0) > 0)
                     .map((p: any) => ({
@@ -486,7 +493,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
         async quoteVoucher(msisdn, typeId, quantity, recipient, shop) {
             if (shop) {
                 if (!(await shopIsOpen(shop.id))) return null
-                const checkout = await computeShopRcCheckout(db, { shopId: shop.id, typeId, quantity, recipient })
+                const checkout = await computeShopRcCheckout(db, { shopId: shop.id, typeId, quantity, recipient, noPaymentFees: await noPaymentFees() })
                 return checkout.ok ? { size: voucherLabel(quantity, checkout.type.name), total: money(checkout.totalPesewas / 100) } : null
             }
             // No account, no wallet: a direct voucher sale has nothing to price.
@@ -519,7 +526,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             if (shop) {
                 if (!(await shopIsOpen(shop.id))) return null
                 // The website's own checks: the same validator, prices and shop rules.
-                const checkout = await computeShopAfaCheckout(db, { shopSlug: shop.slug, guestPhone: phone, formData: toFormData(form, phone) }, { channel: 'ussd' })
+                const checkout = await computeShopAfaCheckout(db, { shopSlug: shop.slug, guestPhone: phone, formData: toFormData(form, phone) }, { channel: 'ussd', noPaymentFees: await noPaymentFees() })
                 return checkout.ok ? { size: 'AFA registration', total: money(checkout.totalAmountPesewas / 100) } : null
             }
             const user = await member(msisdn)
@@ -631,6 +638,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     // webhook can settle it. The shop owner's profit is credited by that webhook, after payment.
                     const rc = await computeShopRcCheckout(db, {
                         shopId: purchase.shop.id, typeId: purchase.typeId ?? '', quantity: purchase.quantity ?? 0, recipient: purchase.recipient,
+                        noPaymentFees: await noPaymentFees(),
                     })
                     if (!rc.ok || money(rc.totalPesewas / 100) !== purchase.total) return { ok: false, message: TEXT.unavailable }
                     const order = await createPendingShopRcOrder(db, rc)
@@ -642,7 +650,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                     if (!purchase.afa) return { ok: false, message: TEXT.unavailable }
                     const afa = await computeShopAfaCheckout(db, {
                         shopSlug: purchase.shop.slug, guestPhone: purchase.recipient, formData: toFormData(purchase.afa, purchase.recipient),
-                    }, { channel: 'ussd' })
+                    }, { channel: 'ussd', noPaymentFees: await noPaymentFees() })
                     if (!afa.ok || money(afa.totalAmountPesewas / 100) !== purchase.total) return { ok: false, message: TEXT.unavailable }
                     // SHOPAFA- is settled by the webhook (processShopAfaOrder), which credits the shop profit after payment.
                     const reference = `SHOPAFA-${afa.shop.id.slice(0, 8)}-${Date.now()}-${randomBytes(4).toString('hex')}`

@@ -21,10 +21,10 @@ npm run lint
 
 ## Scope and the `_parked/` rule
 
-The product was scoped down on purpose. Removed features live in the gitignored `_parked/` folder (original paths preserved), outside the build and never pushed. **Tracked code must never import a parked file; the pushed repo must build from a fresh clone.** Parked: utility bills, Hubtel (all of it), Moolre, MoMo "Send & Claim" (SMS-forward wallet top-up; parked 2026-11-25 as a second payment rail), the commission wallet, the SMS product (shop/business SMS, sender IDs, credits), the old Hubtel USSD (replaced by Uzo, below), Google/passkey/PIN/biometric/phone-OTP auth, the signup promo. Full plan and order: `docs/stage-1-5-scope-down.md`.
+The product was scoped down on purpose. Removed features live in the gitignored `_parked/` folder (original paths preserved), outside the build and never pushed. **Tracked code must never import a parked file; the pushed repo must build from a fresh clone.** Parked: utility bills, Hubtel (all of it), the old Moolre code (the new collections adapter is in scope), MoMo "Send & Claim" (SMS-forward wallet top-up; parked 2026-11-25 as a second payment rail), the commission wallet, the SMS product (shop/business SMS, sender IDs, credits), the old Hubtel USSD (replaced by Uzo, below), Google/passkey/PIN/biometric/phone-OTP auth, the signup promo. Full plan and order: `docs/stage-1-5-scope-down.md`.
 
 What is in scope now:
-- **Payments and payouts: Paystack only** (collections, MoMo transfers, bank list). Ghana bank account names cannot be auto-resolved; the withdraw flow falls back to a typed name that an admin confirms.
+- **Payments and payouts: Paystack**, plus **Moolre for USSD Mobile Money collections only** (owner request, December 2026; admin switch on `/admin/payments`, code in `lib/payments/gateway/`). While Moolre takes USSD payments we add no payment or USSD fee. Payouts, wallet top-ups, the website and card payments stay on Paystack (collections, MoMo transfers, bank list). Ghana bank account names cannot be auto-resolved; the withdraw flow falls back to a typed name that an admin confirms.
 - **Auth: email + password only.** Signup creates `customer` only; roles change only through service-role updates. The dashboard gate is just "signed in".
 - **Email: Resend only** (`lib/email-service.ts`: `sendEmail` from support@, `sendReceiptEmail` from receipts@).
 - **SMS:** `lib/sms-service.ts` is a provider-neutral seam with no transport wired, so `sendSMS` returns "SMS is not configured". Callers treat a failed send as non-fatal. Only admin broadcast SMS is kept (`app/admin/sms-broadcast`).
@@ -73,6 +73,7 @@ Palette follows the logo (`brand/capozy-logo-source.jpg`): black, gold (`brand-5
 When redesigning a page: change layout **and** tone (headings, empty states, button labels, toasts, helper text in plain, direct language), not just colours, and audit the page for bugs while you are in it. One reviewable commit per page.
 
 ## Working agreements
+- **Wording with the owner:** never say "probe" (it sounds alarming). Say "test" or "check" instead, e.g. "the Moolre test script". This applies to chat replies, commit messages and docs.
 - **Brainstorm before building.** For any new feature, bug fix or behaviour change, start with the `superpowers:brainstorming` skill (`superpowers:systematic-debugging` first for a bug): investigate, ask the owner your questions, and agree the approach before editing code.
 - Work in staged, build-gated steps: `npx tsc --noEmit`, `npx next build`, the guard tests, then commit locally. **Push only after the owner approves.**
 - Use the `payments-security-reviewer` agent on any route that touches money, wallets, fulfillment or roles; use `/code-review` and `/security-review` before pushes. Superpowers skills (brainstorming, writing-plans, TDD, verification-before-completion) apply as usual.

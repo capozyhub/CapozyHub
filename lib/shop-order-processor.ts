@@ -10,6 +10,7 @@ import { resolveSubAgentDataCost } from '@/lib/sub-agent-data-pricing'
 import { recordPendingSubAgentEarning } from '@/lib/sub-agent-earnings'
 import { repairSubAgentEarning } from '@/lib/sub-agent-earning-repair'
 import { resolveMashupShopFee, readUssdFeePercent, shopDataTotal, ussdFeeOf } from '@/lib/shop-checkout'
+import { gatewayFor } from '@/lib/payments/gateway'
 import { fulfillOrder as rexamartFulfillOrder, isRexamartConfigured } from '@/lib/rexamart-service'
 import { claimForDispatchByShopOrderId, acceptDispatch, releaseClaim } from '@/lib/dispatch-claim'
 import { shopMirrorReference, shopMirrorReferenceCandidates } from '@/lib/shop-mirror-reference'
@@ -211,6 +212,10 @@ export async function processShopOrder(
 
         if (!shopProfile) return { success: false, error: 'Shop profile not found' }
 
+        // A USSD sale charged through Moolre carries no payment or USSD fee. The gateway comes from our own
+        // registry, never from metadata, so a payer cannot claim it to underpay.
+        const moolreSale = metadata.channel === 'ussd' && (await gatewayFor(reference, db)) === 'moolre'
+
         let expectedTotalPesewas = 0
         let verifiedSellingPrice = 0
         let verifiedCostPrice = 0
@@ -276,9 +281,9 @@ export async function processShopOrder(
                 // charged is accepted too, in case the admin changed it between the prompt and now).
                 // It only selects between totals recomputed from the DB amount, so a forged one
                 // cannot lower the charge below the web price.
-                const ussdCandidates = [metadata.channel === 'ussd' ? await readUssdFeePercent(db) : 0]
+                const ussdCandidates = [metadata.channel === 'ussd' && !moolreSale ? await readUssdFeePercent(db) : 0]
                 const chargedUssd = Number(metadata.ussd_fee_percent)
-                if (metadata.channel === 'ussd' && Number.isFinite(chargedUssd) && chargedUssd >= 0 && chargedUssd <= 10) ussdCandidates.push(chargedUssd)
+                if (metadata.channel === 'ussd' && !moolreSale && Number.isFinite(chargedUssd) && chargedUssd >= 0 && chargedUssd <= 10) ussdCandidates.push(chargedUssd)
                 const airtimeTotals = ussdCandidates.map(p => ({ fee: ussdFeeOf(originalAmount, p), pesewas: Math.round((originalAmount + feeAmount + ussdFeeOf(originalAmount, p)) * 100) }))
                 const chosen = airtimeTotals.find(t => Math.abs(paidAmountPesewas - t.pesewas) <= 5) ?? airtimeTotals[0]
                 airtimeUssdFee = chosen.fee
@@ -311,7 +316,7 @@ export async function processShopOrder(
                 paystackSettingsMap[row.key] = row.value
             }
 
-            const paystackFeePercent = resolveRoleFeeSetting(
+            const paystackFeePercent = moolreSale ? 0 : resolveRoleFeeSetting(
                 paystackSettingsMap, ownerRole, 'shop_paystack_fee_percent', 1.95, shopProfile?.paystack_fee_percent
             )
 
@@ -389,9 +394,9 @@ export async function processShopOrder(
             // that was charged (from the metadata we sent) is also accepted. It only ever selects
             // between totals recomputed here from the DB price; a forged one cannot lower the
             // charge below the web price, which is what a non-USSD sale costs anyway.
-            const feeCandidates = [metadata.channel === 'ussd' ? await readUssdFeePercent(db) : 0]
+            const feeCandidates = [metadata.channel === 'ussd' && !moolreSale ? await readUssdFeePercent(db) : 0]
             const chargedPercent = Number(metadata.ussd_fee_percent)
-            if (metadata.channel === 'ussd' && Number.isFinite(chargedPercent) && chargedPercent >= 0 && chargedPercent <= 10) feeCandidates.push(chargedPercent)
+            if (metadata.channel === 'ussd' && !moolreSale && Number.isFinite(chargedPercent) && chargedPercent >= 0 && chargedPercent <= 10) feeCandidates.push(chargedPercent)
             const totals = feeCandidates.map(p => shopDataTotal(dbSellingPrice, paystackFeePercent, p).totalPesewas)
             expectedTotalPesewas = totals.find(t => Math.abs(paidAmountPesewas - t) <= 5) ?? totals[0]
 

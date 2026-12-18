@@ -54,7 +54,7 @@ export async function shopRcLimits(): Promise<{ maxQuantity: number } | null> {
 
 export async function computeShopRcCheckout(
     db: any,
-    input: { shopId: string; typeId: string; quantity: number; recipient: string },
+    input: { shopId: string; typeId: string; quantity: number; recipient: string; noPaymentFees?: boolean },
 ): Promise<ShopRcCheckout> {
     const { shopId, typeId, quantity } = input
     if (!Number.isInteger(quantity) || quantity < 1) return { ok: false, reason: 'quantity' }
@@ -111,14 +111,14 @@ export async function computeShopRcCheckout(
 
     let breakdown: RCBreakdown
     try {
-        breakdown = await calculateRCPrice({ type, quantity, userRole: pricingRole, shopMarkup, includePaystackFee: true })
+        breakdown = await calculateRCPrice({ type, quantity, userRole: pricingRole, shopMarkup, includePaystackFee: !input.noPaymentFees })
     } catch {
         return { ok: false, reason: 'price' }
     }
     if (subAgentUnitPrice !== null) breakdown = applySubAgentRcOverride(breakdown, subAgentUnitPrice, quantity)
 
     // The admin's USSD fee goes on top, as on a data sale. It is not part of the shop's markup.
-    const ussdFee = ussdFeeOf(breakdown.subtotal, await readUssdFeePercent(db))
+    const ussdFee = input.noPaymentFees ? 0 : ussdFeeOf(breakdown.subtotal, await readUssdFeePercent(db))
     const totalPesewas = Math.round((breakdown.total + ussdFee) * 100)
     if (!Number.isFinite(totalPesewas) || totalPesewas <= 0) return { ok: false, reason: 'price' }
 
