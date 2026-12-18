@@ -68,7 +68,7 @@ export default async function DeveloperProductPage({ params }: { params: Promise
                         <span aria-hidden="true">/</span>
                         <span aria-current="page" className="text-white">{p.name}</span>
                     </nav>
-                    <h1 className="mt-8 font-display text-4xl font-bold leading-[1.05] tracking-tight text-balance sm:text-5xl">{p.title}</h1>
+                    <h1 className="mt-8 font-display text-4xl font-bold leading-[1.05] tracking-tight text-white text-balance sm:text-5xl">{p.title}</h1>
                     <p className="mt-4 max-w-2xl text-lg leading-relaxed text-silver-200">{p.intro}</p>
                     <Link href="/auth" className="clay-gold mt-8 inline-flex min-h-[3.25rem] items-center gap-2 rounded-full px-8 text-base font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
                         Get your API key <ArrowRight className="h-4 w-4" aria-hidden="true" />

@@ -852,7 +852,7 @@ export default function DevelopersPage() {
                         <BrandLogo width={40} height={40} className="h-10 w-10" />
                         <span className="font-display text-xl font-bold tracking-tight">{BRAND.nameFirst} <span className="text-brand-500">{BRAND.nameSecond}</span></span>
                     </Link>
-                    <h1 className="mt-10 font-display text-4xl font-bold leading-[1.05] tracking-tight text-balance sm:text-5xl">
+                    <h1 className="mt-10 font-display text-4xl font-bold leading-[1.05] tracking-tight text-white text-balance sm:text-5xl">
                         Build on the {BRAND.name} API.
                     </h1>
                     <p className="mt-4 max-w-xl text-lg leading-relaxed text-silver-200">
