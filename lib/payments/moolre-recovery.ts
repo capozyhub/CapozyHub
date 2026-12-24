@@ -1,7 +1,7 @@
 /**
  * Settles Moolre payments by asking Moolre, so a callback that never arrives loses nothing.
  *
- * - confirmMoolrePayment: a few checks in the 40 seconds after the prompt goes out.
+ * - confirmMoolrePayment: a few checks in the 24 seconds after the prompt goes out.
  * - sweepMoolrePayments: the 15-minute safety net for shop, AFA and results-checker charges.
  *   Direct USSD- purchases are swept by lib/ussd/reconcile.ts.
  *
@@ -22,8 +22,11 @@ export interface RecoveryDeps {
  */
 export const MOOLRE_SWEEP_FROM = '2026-12-24T07:00:00.000Z'
 
-/** 40 seconds in all: API functions stop at 60. Whatever is still open then is left to the sweep. */
-const CONFIRM_DELAYS_MS = [10_000, 12_000, 18_000]
+/**
+ * 24 seconds in all. The USSD function stops at 60, and settling sends the order to the supplier,
+ * so it must not start late. Whatever is still open then is left to the callback and the sweep.
+ */
+const CONFIRM_DELAYS_MS = [8_000, 8_000, 8_000]
 const WINDOW_MS = 48 * 3600_000
 /** Leave a brand-new charge to the quick check above. */
 const MIN_AGE_MS = 2 * 60_000
@@ -46,6 +49,7 @@ export async function confirmMoolrePayment(reference: string, deps: RecoveryDeps
         const settled = await deps.settle(reference)
         if (settled.ok) return 'settled'
         console.error(`[Moolre recovery] ${reference} is paid but not settled: ${settled.error ?? 'unknown'}`)
+        break // once only: another try here would raise the same refund alert again
     }
     return 'open'
 }

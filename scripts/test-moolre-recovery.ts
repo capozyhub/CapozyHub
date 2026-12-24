@@ -69,7 +69,7 @@ async function main() {
         const { d, rec } = deps({ A: [{ state: 'unreachable' }] })
         assert.equal(await confirmMoolrePayment('A', d), 'open')
         assert.deepEqual(rec.settled, [])
-        assert.ok(rec.slept.reduce((a, b) => a + b, 0) <= 40_000, 'fits inside the function time limit')
+        assert.ok(rec.slept.reduce((a, b) => a + b, 0) <= 25_000, 'fits inside the function time limit')
     }
 
     // ── the 15-minute safety net ─────────────────────────────────────────────
@@ -113,6 +113,25 @@ async function main() {
         const r = await sweepMoolrePayments(fakeDb(tables(), 'shop_orders'), d, now)
         assert.equal(r.lookupErrors, 1)
         assert.deepEqual(rec.settled, [])
+    }
+    {
+        // A payment already flagged for a refund is never delivered by itself: it may be refunded by now.
+        const flagged = { ...tables(), security_events: [{ reference: 'SHOP-aaaaaaaa-USSD-paid', event_type: 'shop_paid_unfulfilled' }] }
+        const { d, rec } = deps(states())
+        await sweepMoolrePayments(fakeDb(flagged), d, now)
+        assert.ok(!rec.checked.includes('SHOP-aaaaaaaa-USSD-paid'))
+        assert.deepEqual(rec.settled, [])
+    }
+    {
+        const { d, rec } = deps(states())
+        await sweepMoolrePayments(fakeDb(tables(), 'security_events'), d, now)
+        assert.deepEqual(rec.settled, [], 'unknown refund flags mean nothing is run')
+    }
+    {
+        // One attempt to settle: a second would raise the same refund alert again.
+        const { d, rec } = deps({ A: [paid('A')] }, false)
+        assert.equal(await confirmMoolrePayment('A', d), 'open')
+        assert.equal(rec.settled.length, 1)
     }
     console.log('moolre-recovery: all ok')
 }

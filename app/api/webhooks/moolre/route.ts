@@ -3,6 +3,7 @@ import { createServerClient } from '@/lib/supabase'
 import { handleMoolreWebhook } from '@/lib/payments/gateway/moolre-webhook'
 import { gatewayFor } from '@/lib/payments/gateway'
 import { verifyAndProcessReference } from '@/lib/payment-reconciliation'
+import { findFlaggedForRefund } from '@/lib/payments/unfinished'
 
 /**
  * Moolre payment callbacks. The signature covers the RAW body, so it is read as text first.
@@ -35,6 +36,10 @@ export async function POST(request: NextRequest) {
             },
             gatewayFor: (ref) => gatewayFor(ref, db),
             settle: async (ref) => {
+                // Flagged for a refund: an admin handles it, so tell Moolre to stop retrying.
+                const flagged = await findFlaggedForRefund(db, [ref])
+                if (!flagged) return { ok: false, processed: false, error: 'Could not read refund flags' }
+                if (flagged.has(ref)) return { ok: true, processed: true }
                 const r = await verifyAndProcessReference(ref)
                 return { ok: r.ok, processed: r.processed, error: r.error }
             },
