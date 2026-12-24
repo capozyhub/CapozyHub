@@ -144,10 +144,13 @@ export async function manualCompleteAirtime(
     }).then(() => {}).catch((e: any) => console.error('[AirtimeFulfillment] manualCompleteAirtime notification error:', e))
 
 
-    import('@/lib/sms-service').then(({ sendAirtimeCompletedSMS, sendMashupCompletedSMS }) => {
-        const smsFn = order.type === 'mashup' ? sendMashupCompletedSMS : sendAirtimeCompletedSMS
-        return smsFn(order.beneficiary_phone, { amount })
-    }).catch((e: any) => console.error('[AirtimeFulfillment] manualCompleteAirtime SMS error:', e))
+    // Developer API orders never get SMS (owner rule).
+    if (!order.api_key_id && !String(order.reference_code).startsWith('API-')) {
+        import('@/lib/sms-service').then(({ sendAirtimeCompletedSMS, sendMashupCompletedSMS }) => {
+            const smsFn = order.type === 'mashup' ? sendMashupCompletedSMS : sendAirtimeCompletedSMS
+            return smsFn(order.beneficiary_phone, { amount })
+        }).catch((e: any) => console.error('[AirtimeFulfillment] manualCompleteAirtime SMS error:', e))
+    }
 
     // A developer integration only learns the order landed through its webhook.
     if (order.api_key_id) {
