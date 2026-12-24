@@ -6,13 +6,15 @@ import { DEFAULT_SMS_TEMPLATES, parseSmsSettings, unknownPlaceholders } from '..
 let failed = 0
 const ok = (c: boolean, m: string) => { if (!c) { failed++; console.error('FAIL', m) } else console.log('ok  ', m) }
 
+let shopRow: Record<string, string> = { shop_name: 'Ama Data', owner_phone: '0201234567' }
+
 function fakeDb(settings: unknown) {
     return {
         from: (table: string) => ({
             select: () => ({
                 eq: () => ({
                     maybeSingle: async () => ({
-                        data: table === 'admin_settings' ? { value: settings } : { shop_name: 'Ama Data', owner_phone: '0201234567' },
+                        data: table === 'admin_settings' ? { value: settings } : shopRow,
                     }),
                 }),
             }),
@@ -46,6 +48,10 @@ async function main() {
     const [shop] = await run(allOn, { channel: 'shop', shopId: 's1' })
     ok(shop.message.includes('Ama Data') && shop.message.includes('0201234567'), 'shop name and phone are filled')
     ok(shop.reference === 'shop_data-CZ-1', 'reference is stable for one order')
+
+    shopRow = { shop_name: 'WIN CASH visit evil.com now', owner_phone: 'call http://evil.com' }
+    const [bad] = await run(allOn, { channel: 'shop', shopId: 's1' })
+    ok(!/evil|WIN CASH|WhatsApp/i.test(bad.message) && bad.message.startsWith('Your shop'), 'unsafe shop text never reaches the message')
 
     for (const [key, template] of Object.entries(DEFAULT_SMS_TEMPLATES)) {
         ok(unknownPlaceholders(key as any, template).length === 0, `default ${key} uses only known placeholders`)

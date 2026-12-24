@@ -25,7 +25,7 @@ export async function logSms(entries: SmsLogEntry[]): Promise<void> {
             status: e.success ? 'sent' : 'failed',
             error: e.error?.slice(0, 300) ?? null,
             provider_id: e.providerId ?? null,
-        })))
+        }))).abortSignal(AbortSignal.timeout(3000))
         if (error) console.error('[SmsLog] insert failed:', error.message)
     } catch (e: any) {
         console.error('[SmsLog] insert failed:', e?.message)

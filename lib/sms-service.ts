@@ -66,6 +66,12 @@ export async function sendSMS(options: SMSOptions): Promise<SMSResult> {
     return result
 }
 
+function batchReference(message: string, recipients: string[]): string {
+    let hash = 5381
+    for (const c of message + recipients.join()) hash = ((hash * 33) ^ c.charCodeAt(0)) >>> 0
+    return `bc-${Math.floor(Date.now() / 600_000)}-${recipients.length}-${hash.toString(36)}`
+}
+
 /** The provider dispatches up to this many recipients immediately. */
 const BATCH_SIZE = 500
 
@@ -90,13 +96,17 @@ export async function sendSmsBatch(
         if (!transport && hasSmsApiKey() && phones.length > 1) {
             for (let i = 0; i < phones.length; i += BATCH_SIZE) {
                 const chunk = phones.slice(i, i + BATCH_SIZE)
-                const res = await sendManyViaKftSms(chunk, message)
+                // A retry within ten minutes (e.g. after a timeout) is not sent or charged twice.
+                const reference = batchReference(message, chunk)
+                const res = await sendManyViaKftSms(chunk, message, undefined, reference)
+                const missed = chunk.length - res.sent
                 sent += res.sent
                 failed += chunk.length - res.sent
                 if (res.error) errors.push(res.error)
                 await logSms(chunk.map(recipient => ({
-                    recipient, category, length: message.length,
-                    success: res.sent > 0, error: res.error, providerId: res.campaignId,
+                    recipient, category, reference, length: message.length,
+                    success: res.sent > 0, providerId: res.campaignId,
+                    error: res.error ?? (missed > 0 ? `${missed} of ${chunk.length} in this batch failed` : undefined),
                 })))
             }
             continue

@@ -218,7 +218,7 @@ export function SmsSettingsTab() {
                             <span className="text-muted-foreground">{row.category.replace('_', ' ')}</span>
                             <span className="text-muted-foreground">{new Date(row.created_at).toLocaleString('en-GB')}</span>
                             <span className={row.status === 'sent' ? '' : 'text-red-500'}>
-                                {row.status === 'sent' ? 'Sent' : row.error || 'Failed'}
+                                {row.status === 'sent' ? (row.error ? `Sent, ${row.error}` : 'Sent') : row.error || 'Failed'}
                             </span>
                             {row.provider_id && (
                                 delivery[row.id]

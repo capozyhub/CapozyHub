@@ -6,8 +6,9 @@
  */
 import { createServerClient } from '@/lib/supabase'
 import { sendSMS } from '@/lib/sms-service'
+import { validateShopName } from '@/lib/shop-profile-rules'
 import {
-    SMS_SETTINGS_KEY, parseSmsSettings, renderSmsTemplate, isApiOrder,
+    SMS_SETTINGS_KEY, SMS_TEMPLATE_MAX, parseSmsSettings, renderSmsTemplate, isApiOrder,
     type SmsChannel, type SmsOrderKey, type SmsProduct,
 } from '@/lib/sms-settings'
 
@@ -46,11 +47,19 @@ export async function sendOrderSms(input: OrderSmsInput, deps: OrderSmsDeps = {}
         if (input.channel === 'shop' && input.shopId) {
             const { data: shop } = await db.from('shop_profiles')
                 .select('shop_name, owner_phone').eq('id', input.shopId).maybeSingle()
-            shopName = shop?.shop_name || undefined
-            shopPhone = shop?.owner_phone || undefined
+            // A shop owner can edit these directly, and they go out under the platform sender.
+            const name = String(shop?.shop_name ?? '').trim()
+            shopName = name && validateShopName(name) === null ? name : 'Your shop'
+            const phone = String(shop?.owner_phone ?? '').replace(/[\s-]/g, '')
+            shopPhone = /^(0|\+?233)\d{9}$/.test(phone) ? phone : undefined
         }
 
-        const message = input.message ?? renderSmsTemplate(settings.templates[key], {
+        // No usable shop number: drop the help line rather than end on a bare "WhatsApp".
+        const template = input.channel === 'shop' && !shopPhone
+            ? settings.templates[key].replace(/(Need help\?\s*)?[^.?!]*\{shop_phone\}[^.?!]*[.?!]?/g, '')
+            : settings.templates[key]
+
+        const message = input.message ?? renderSmsTemplate(template, {
             size: input.size,
             network: input.network,
             amount: input.amount === undefined ? undefined : input.amount.toFixed(2),
@@ -58,7 +67,7 @@ export async function sendOrderSms(input: OrderSmsInput, deps: OrderSmsDeps = {}
             reference: input.reference,
             shop_name: shopName,
             shop_phone: shopPhone,
-        })
+        }).slice(0, SMS_TEMPLATE_MAX)
 
         const result = await (deps.send ?? sendSMS)({
             recipient: input.recipient,
