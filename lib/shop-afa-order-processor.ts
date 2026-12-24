@@ -13,6 +13,7 @@
 // The applicant's KYC never travels through Paystack — it is resolved here from
 // shop_afa_pending_orders by paystack_reference, mirroring the USSD path's
 // session_id -> ussd_pending_orders.order_payload lookup.
+import { sendOrderSms } from '@/lib/order-sms'
 import { waitUntil } from '@vercel/functions'
 import { createServerClient } from './supabase'
 import { AMOUNT_UNVERIFIED_ERROR, hasProviderAmount } from './payment-amount'
@@ -450,6 +451,8 @@ export async function processShopAfaOrder(
                 }).catch((e: any) => console.error('[Shop AFA Processor] triggerAfaFulfillment threw:', e))
             )
         }
+
+        waitUntil(sendOrderSms({ channel: 'shop', product: 'afa', recipient: formData.phone, reference, shopId: pending.shop_id }))
 
         // 6. Alert admins, reusing the same template the dashboard AFA route uses.
         waitUntil((async () => {

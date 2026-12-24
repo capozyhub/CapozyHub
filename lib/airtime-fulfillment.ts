@@ -1,3 +1,5 @@
+import { buildMashupCompletedMessage } from '@/lib/sms-service'
+import { sendOrderSms } from '@/lib/order-sms'
 import { createServerClient } from '@/lib/supabase'
 import { waitUntil } from '@vercel/functions'
 import { categorizeFailure, autoRefundApiOrderOnFailure } from '@/lib/api-order-failure'
@@ -144,13 +146,13 @@ export async function manualCompleteAirtime(
     }).then(() => {}).catch((e: any) => console.error('[AirtimeFulfillment] manualCompleteAirtime notification error:', e))
 
 
-    // Developer API orders never get SMS (owner rule).
-    if (!order.api_key_id && !String(order.reference_code).startsWith('API-')) {
-        import('@/lib/sms-service').then(({ sendAirtimeCompletedSMS, sendMashupCompletedSMS }) => {
-            const smsFn = order.type === 'mashup' ? sendMashupCompletedSMS : sendAirtimeCompletedSMS
-            return smsFn(order.beneficiary_phone, { amount })
-        }).catch((e: any) => console.error('[AirtimeFulfillment] manualCompleteAirtime SMS error:', e))
-    }
+    // The admin's SMS switches decide; developer API orders are never texted.
+    waitUntil(sendOrderSms({
+        channel: order.shop_id ? 'shop' : 'web', product: 'airtime',
+        recipient: order.beneficiary_phone, reference: String(order.reference_code), apiKeyId: order.api_key_id,
+        shopId: order.shop_id, amount, network: order.network,
+        message: order.type === 'mashup' ? buildMashupCompletedMessage(amount) : undefined,
+    }))
 
     // A developer integration only learns the order landed through its webhook.
     if (order.api_key_id) {

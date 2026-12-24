@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { SmsSettingsTab } from './sms-tab'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
     Loader2, Save, Plus, Trash2, ShieldAlert, Settings,
@@ -589,6 +590,7 @@ export default function AdminSettingsPage() {
                     <TabsTrigger value="fulfillment">Fulfillment</TabsTrigger>
                     <TabsTrigger value="access">Pages</TabsTrigger>
                     <TabsTrigger value="landing">Landing page</TabsTrigger>
+                    <TabsTrigger value="sms">SMS</TabsTrigger>
                 </TabsList>
 
                 {/* ── General ─────────────────────────────────────────────────── */}
@@ -760,6 +762,10 @@ export default function AdminSettingsPage() {
                             <ToggleRow compact color="emerald" label="Public storefronts" description="Disabling takes all shops offline" checked={pageAccessStorefront} onCheckedChange={setPageAccessStorefront} />
                         </div>
                     </SettingsPanel>
+                </TabsContent>
+
+                <TabsContent value="sms" className="mt-4">
+                    <SmsSettingsTab />
                 </TabsContent>
 
                 {/* ── Landing Page ─────────────────────────────────────────────── */}

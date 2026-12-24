@@ -17,6 +17,7 @@ import { toCanonicalPhone, recipientMatchesNetwork } from '@/lib/data-orders/pho
 import { getNetworkFromPrefix } from '@/lib/phone-validation'
 import { findBlacklistedPhones, loadBuyer } from '@/lib/data-orders/guards'
 import { placeDataOrders, isValidWebReference } from '@/lib/data-orders/place'
+import { sendOrderSms } from '@/lib/order-sms'
 
 /**
  * POST /api/orders/purchase: buy one data bundle from the wallet.
@@ -227,6 +228,8 @@ export async function POST(request: NextRequest) {
                 amount: recruiterMargin.amount,
             }).catch((e) => console.error('[Purchase] recordPendingSubAgentEarning threw:', e))
         }
+
+        waitUntil(sendOrderSms({ channel: 'web', product: 'data', recipient, reference: referenceCode, size: p.size, network: p.network }))
 
         // Everything below runs after the response is sent; waitUntil keeps the function alive.
         waitUntil((async () => {

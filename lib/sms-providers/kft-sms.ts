@@ -28,27 +28,20 @@ function friendlyError(status: number, apiMessage?: string): string {
     return apiMessage || `SMS provider error (${status})`
 }
 
-export async function sendViaKftSms(options: SMSOptions): Promise<SMSResult> {
+/** One authenticated call. Never throws; `error` is safe to show an admin. */
+async function call(path: string, init: RequestInit = {}): Promise<{ ok: boolean; data?: any; error?: string }> {
     const apiKey = process.env.SMS_API_KEY?.trim()
-    if (!apiKey) return { success: false, error: 'SMS is not configured', provider: 'none' }
+    if (!apiKey) return { ok: false, error: 'SMS is not configured' }
 
     const base = (process.env.SMS_API_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '')
-    const sender = (options.sender || process.env.SMS_SENDER_ID || '').trim()
-
-    const body: Record<string, unknown> = {
-        message: options.message,
-        recipients: [options.recipient],
-    }
-    if (sender) body.sender = sender
-
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
     try {
-        const res = await fetch(`${base}/sms/send`, {
-            method: 'POST',
+        const res = await fetch(`${base}${path}`, {
+            ...init,
             headers: { Authorization: apiKey, 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
             signal: ctrl.signal,
+            cache: 'no-store',
         })
 
         let json: any = null
@@ -56,20 +49,61 @@ export async function sendViaKftSms(options: SMSOptions): Promise<SMSResult> {
 
         if (!res.ok || json?.success === false) {
             const apiMessage = typeof json?.error === 'string' ? json.error : json?.error?.message ?? json?.message
-            return { success: false, error: friendlyError(res.status, apiMessage), provider: 'kft-sms' }
+            return { ok: false, error: friendlyError(res.status, apiMessage) }
         }
-
-        const data = json?.data ?? {}
-        // Small sends dispatch immediately and report sent/failed. A queued send has no counts yet
-        // and is accepted for delivery.
-        if (typeof data.failed === 'number' && data.failed > 0 && !(data.sent > 0)) {
-            return { success: false, error: 'SMS provider could not send this message', provider: 'kft-sms' }
-        }
-        return { success: true, messageId: data.campaignId, batchId: data.campaignId, provider: 'kft-sms' }
+        return { ok: true, data: json?.data ?? {} }
     } catch (e: any) {
-        const msg = e?.name === 'AbortError' ? 'SMS provider timed out' : 'SMS provider unreachable'
-        return { success: false, error: msg, provider: 'kft-sms' }
+        return { ok: false, error: e?.name === 'AbortError' ? 'SMS provider timed out' : 'SMS provider unreachable' }
     } finally {
         clearTimeout(timer)
     }
+}
+
+function sendBody(recipients: string[], message: string, sender?: string, reference?: string): string {
+    const from = (sender || process.env.SMS_SENDER_ID || '').trim()
+    return JSON.stringify({
+        message,
+        recipients,
+        ...(from ? { sender: from } : {}),
+        ...(reference ? { reference } : {}),
+    })
+}
+
+export async function sendManyViaKftSms(
+    recipients: string[],
+    message: string,
+    sender?: string,
+    reference?: string,
+): Promise<{ sent: number; campaignId?: string; error?: string }> {
+    const res = await call('/sms/send', { method: 'POST', body: sendBody(recipients, message, sender, reference) })
+    if (!res.ok) return { sent: 0, error: res.error }
+
+    const { campaignId, sent, failed } = res.data
+    // Small sends dispatch immediately and report sent/failed. A queued send has no counts yet
+    // and is accepted for delivery.
+    const count = typeof sent === 'number' ? sent : recipients.length - (typeof failed === 'number' ? failed : 0)
+    return count > 0
+        ? { sent: count, campaignId }
+        : { sent: 0, campaignId, error: 'SMS provider could not send this message' }
+}
+
+export async function sendViaKftSms(options: SMSOptions): Promise<SMSResult> {
+    const res = await sendManyViaKftSms([options.recipient], options.message, options.sender, options.reference)
+    const provider = hasSmsApiKey() ? 'kft-sms' : 'none'
+    return res.sent > 0
+        ? { success: true, messageId: res.campaignId, batchId: res.campaignId, provider }
+        : { success: false, error: res.error, provider }
+}
+
+export async function getSmsBalance(): Promise<{ credits: number | null; error?: string }> {
+    const res = await call('/sms/balance')
+    return res.ok && typeof res.data?.credits === 'number'
+        ? { credits: res.data.credits }
+        : { credits: null, error: res.error ?? 'Balance not available' }
+}
+
+/** Delivery rollup for one send, e.g. { delivered: 2, failed: 1 }. */
+export async function getSmsDelivery(campaignId: string): Promise<{ delivery?: Record<string, number>; error?: string }> {
+    const res = await call(`/sms/messages/${encodeURIComponent(campaignId)}`)
+    return res.ok ? { delivery: res.data?.delivery ?? {} } : { error: res.error }
 }

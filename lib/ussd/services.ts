@@ -11,6 +11,7 @@
  * wallet payment (Capozy Wallet), which the owner chose to allow without a PIN, uses the account
  * itself. payWallet re-prices and the debit RPC checks the balance, so the screen is not trusted.
  */
+import { sendOrderSms } from '@/lib/order-sms'
 import { randomBytes } from 'crypto'
 import { waitUntil } from '@vercel/functions'
 import { limitDistributed } from '@/lib/distributed-rate-limit'
@@ -857,6 +858,7 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             if (placed.duplicate) return { ok: false, message: TEXT.alreadyDone }
 
             const order = placed.orders[0]
+            waitUntil(sendOrderSms({ channel: 'web', product: 'data', recipient: purchase.recipient, reference, size: pkg.size, network: pkg.network }))
             waitUntil((async () => {
                 if (price.recruiter) {
                     await recordPendingSubAgentEarning(db, {

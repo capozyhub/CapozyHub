@@ -1,3 +1,4 @@
+import { sendOrderSms } from '@/lib/order-sms'
 import { NextRequest, NextResponse } from 'next/server'
 import { createRouteClient } from '@/lib/supabase-server'
 import { createAdminClient } from '@/lib/supabase-admin'
@@ -272,6 +273,8 @@ export async function POST(request: NextRequest) {
                 }).catch((e: any) => console.error('[AFA Registration] triggerAfaFulfillment threw:', e))
             )
         }
+
+        waitUntil(sendOrderSms({ channel: 'web', product: 'afa', recipient: formData.phone, reference: referenceCode }))
 
         // ── 2F: Send Admin Notification (Asynchronous) ──────────────
         waitUntil((async () => {

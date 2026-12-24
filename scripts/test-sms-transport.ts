@@ -18,7 +18,7 @@ async function main() {
     let seen: any = null
     const mock = (status: number, json: any) => {
         globalThis.fetch = (async (url: any, init: any) => {
-            seen = { url: String(url), init }
+            if (String(url).includes('/sms/')) seen = { url: String(url), init }
             return { ok: status < 400, status, json: async () => json } as any
         }) as any
     }

@@ -2,6 +2,7 @@
  * Settles a direct (non-shop) USSD purchase after Paystack confirms the money. Called by the
  * Paystack webhook for USSD- references. Safe to run twice: orders.reference_code is unique.
  */
+import { sendOrderSms } from '@/lib/order-sms'
 import { waitUntil } from '@vercel/functions'
 import { createServerClient } from '@/lib/supabase'
 import { AMOUNT_UNVERIFIED_ERROR, hasProviderAmount } from '@/lib/payment-amount'
@@ -107,6 +108,8 @@ export async function processUssdOrder(reference: string, paidPesewas: number, d
     const { error: markError } = await markFulfilled()
     if (markError) console.error(`[USSD] ${reference}: order made but pending row not marked:`, markError.message)
     if (insertError) return { success: true } // another delivery of this webhook created the order
+
+    waitUntil(sendOrderSms({ channel: 'web', product: 'data', recipient: p.recipient, reference, size: p.size, network: p.network }))
 
     if (shouldAutoFulfill(p.category)) {
         waitUntil(triggerFulfillment(order.id, p.network, { email: 'N/A', name: 'USSD customer' }))

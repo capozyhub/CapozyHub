@@ -1,3 +1,4 @@
+import { sendOrderSms } from '@/lib/order-sms'
 import { waitUntil } from '@vercel/functions'
 import { createServerClient } from './supabase'
 import { AMOUNT_UNVERIFIED_ERROR, hasProviderAmount } from './payment-amount'
@@ -635,6 +636,14 @@ export async function processShopOrder(
             }
         } catch (profitErr) {
             console.error('[Shop Order Processor] Profit credit error:', profitErr)
+        }
+
+        // Confirmation to the customer (data only; airtime is texted when it is delivered).
+        if (!existingOrder && isDataOrder) {
+            waitUntil(sendOrderSms({
+                channel: 'shop', product: 'data', recipient: metadata.guest_phone, reference,
+                shopId: metadata.shop_id, size: metadata.package_size, network: metadata.network,
+            }))
         }
 
         // 4.3 Trigger Fulfillment

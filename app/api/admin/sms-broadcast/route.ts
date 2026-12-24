@@ -82,7 +82,7 @@ export async function POST(request: NextRequest) {
                 if (!phone) return null
                 const msg = hasVariables
                     ? message
-                        .replace(/\[FirstName\]/gi, r.first_name || '')
+                        .replace(/\[FirstName\]/gi, r.first_name?.trim() || 'there')
                         .replace(/\[LastName\]/gi,  r.last_name  || '')
                         .replace(/\[Phone\]/gi,      phone)
                     : message

@@ -8,12 +8,17 @@
  * There is deliberately no provider fallback chain: one transport, registered once.
  */
 
-import { hasSmsApiKey, sendViaKftSms } from '@/lib/sms-providers/kft-sms'
+import { hasSmsApiKey, sendViaKftSms, sendManyViaKftSms } from '@/lib/sms-providers/kft-sms'
+import { logSms } from '@/lib/sms-log'
 
 export interface SMSOptions {
     recipient: string
     message: string
     sender?: string
+    /** Idempotency key: a retry with the same reference is not sent twice. */
+    reference?: string
+    /** Label for the SMS log. */
+    category?: string
 }
 
 export interface SMSResult {
@@ -48,21 +53,59 @@ export async function sendSMS(options: SMSOptions): Promise<SMSResult> {
     // An explicitly registered transport wins; otherwise the SMS_API_KEY provider is used.
     const active = transport ?? (hasSmsApiKey() ? sendViaKftSms : null)
     if (!active) return { success: false, error: 'SMS is not configured', provider: 'none' }
+    let result: SMSResult
     try {
-        return await active(options)
+        result = await active(options)
     } catch (e: any) {
-        return { success: false, error: e?.message || 'SMS send failed' }
+        result = { success: false, error: e?.message || 'SMS send failed' }
     }
+    await logSms([{
+        recipient: options.recipient, category: options.category, reference: options.reference,
+        length: options.message.length, success: result.success, error: result.error, providerId: result.messageId,
+    }])
+    return result
 }
 
-/** Send many messages one by one through the registered transport. */
-export async function sendSmsBatch(messages: Array<{ phone: string; message: string }>): Promise<SMSBatchResult> {
+/** The provider dispatches up to this many recipients immediately. */
+const BATCH_SIZE = 500
+
+/**
+ * Send many messages. With the built-in provider, identical texts go out as one request per
+ * BATCH_SIZE recipients; personalised ones (and custom transports) go one by one.
+ */
+export async function sendSmsBatch(
+    messages: Array<{ phone: string; message: string }>,
+    category = 'broadcast',
+): Promise<SMSBatchResult> {
     let sent = 0, failed = 0
     const errors: string[] = []
+
+    const groups = new Map<string, string[]>()
     for (const m of messages) {
-        const res = await sendSMS({ recipient: m.phone, message: m.message })
-        if (res.success) sent++
-        else { failed++; errors.push(`${m.phone}: ${res.error}`) }
+        const list = groups.get(m.message)
+        if (list) list.push(m.phone); else groups.set(m.message, [m.phone])
+    }
+
+    for (const [message, phones] of groups) {
+        if (!transport && hasSmsApiKey() && phones.length > 1) {
+            for (let i = 0; i < phones.length; i += BATCH_SIZE) {
+                const chunk = phones.slice(i, i + BATCH_SIZE)
+                const res = await sendManyViaKftSms(chunk, message)
+                sent += res.sent
+                failed += chunk.length - res.sent
+                if (res.error) errors.push(res.error)
+                await logSms(chunk.map(recipient => ({
+                    recipient, category, length: message.length,
+                    success: res.sent > 0, error: res.error, providerId: res.campaignId,
+                })))
+            }
+            continue
+        }
+        for (const phone of phones) {
+            const res = await sendSMS({ recipient: phone, message, category })
+            if (res.success) sent++
+            else { failed++; errors.push(`${phone}: ${res.error}`) }
+        }
     }
     return { sent, failed, errors }
 }
@@ -584,6 +627,10 @@ export async function sendAirtimeCompletedSMS(
  * Send alert when a main site or shop mashup order is marked as completed.
  * Uses the MTN Mashup shortcode *567*1*6# instead of the standard airtime *124#.
  */
+export function buildMashupCompletedMessage(amount: number): string {
+    return `Your mashup order of GHS ${amount.toFixed(2)} has been credited successfully. Dial *567*1*6# to check your balance. Thank you!`
+}
+
 export async function sendMashupCompletedSMS(
     beneficiaryPhone: string,
     details: {
@@ -591,7 +638,7 @@ export async function sendMashupCompletedSMS(
         sender?: string
     }
 ): Promise<void> {
-    const message = `Your mashup order of GHS ${details.amount.toFixed(2)} has been credited successfully. Dial *567*1*6# to check your balance. Thank you!`
+    const message = buildMashupCompletedMessage(details.amount)
 
     await sendSMS({
         recipient: beneficiaryPhone,

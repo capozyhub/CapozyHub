@@ -9,6 +9,7 @@ import { effectiveRoleFromExpiry } from '@/lib/effective-role'
 import { toCanonicalPhone, recipientMatchesNetwork } from '@/lib/data-orders/phone'
 import { findBlacklistedPhones, loadBuyer } from '@/lib/data-orders/guards'
 import { placeDataOrders, isValidWebReference, type PlaceItem } from '@/lib/data-orders/place'
+import { sendOrderSms } from '@/lib/order-sms'
 import { mapWithLimit } from '@/lib/data-orders/pool'
 
 const MAX_BATCH = 500
@@ -269,6 +270,12 @@ export async function POST(request: NextRequest) {
                     customerEmail: userEmail,
                 }).catch(err => console.error('[BulkPurchase] Admin alert error:', err))
             }
+
+            // Confirmations go last so they never delay delivery.
+            await mapWithLimit(createdOrders, DISPATCH_CONCURRENCY, order => sendOrderSms({
+                channel: 'web', product: 'data', recipient: order.phone_number,
+                reference: order.reference_code, size: order.size, network: order.network,
+            }), deadline)
         })())
 
         return NextResponse.json({
