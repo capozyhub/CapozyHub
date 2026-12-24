@@ -38,6 +38,17 @@ function deps(over: Partial<MoolreWebhookDeps> = {}) {
     return { d, rec }
 }
 const sign = (raw: string) => `t=${t},v1=${signMoolre(secret, t, raw)}`
+
+/** The account Webhook URL sends the same payment in a different shape. */
+async function webhookShape() {
+    const raw = JSON.stringify({ status: 1, code: 'P01', data: { event: 'payment.succeeded', event_id: 'evt_hook', hooks: [{ data: { externalref: 'SHOP-HOOK1' } }, { data: { externalref: 'SHOP-HOOK2' } }] } })
+    const { d, rec } = deps()
+    const out = await handleMoolreWebhook({ rawBody: raw, signature: sign(raw), eventId: null, deps: d })
+    assert.equal(out.status, 200)
+    assert.deepEqual(rec.settled, ['SHOP-HOOK1', 'SHOP-HOOK2'])
+    assert.deepEqual(rec.recorded, ['evt_hook'])
+}
+webhookShape().catch(e => { console.error(e); process.exit(1) })
 const succeeded = JSON.stringify({ event: 'payment.succeeded', data: { externalref: 'USSD-ABC123', txstatus: 1 } })
 const failed = JSON.stringify({ event: 'payment.failed', data: { externalref: 'USSD-ABC123', txstatus: 2, reason: 'X' } })
 

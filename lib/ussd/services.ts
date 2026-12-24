@@ -28,7 +28,8 @@ import { placeDataOrders } from '@/lib/data-orders/place'
 import { triggerFulfillment } from '@/lib/fulfillment-trigger'
 import { computeShopCheckout, buildGuestEmail, sanitizeForPaystack, resolveShopDataFees, shopDataTotal, readUssdFeePercent } from '@/lib/shop-checkout'
 import { resolveMomoWallet } from '@/lib/momo-wallet'
-import { getFlowGateway, startMomoCharge, submitMomoOtp, type GatewayId, type MomoNetwork } from '@/lib/payments/gateway'
+import { gatewayFor, getFlowGateway, startMomoCharge, submitMomoOtp, type GatewayId, type MomoNetwork } from '@/lib/payments/gateway'
+import { confirmMoolrePayment, liveRecoveryDeps } from '@/lib/payments/moolre-recovery'
 import { AIRTIME_NETWORK_KEY_MAP, quoteAirtime, resolveAirtimeLimits } from '@/lib/airtime-pricing'
 import { placeAirtimeOrder } from '@/lib/data-orders/place-airtime'
 import { sendAdminPushNotification } from '@/lib/push-service'
@@ -306,12 +307,15 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             await new Promise(resolve => setTimeout(resolve, 4000))
             try {
                 // The active gateway (Paystack or Moolre) takes the charge and records which one it was.
-                const { result } = await startMomoCharge({
+                const { result, gateway: chargedOn } = await startMomoCharge({
                     reference, amountGhs: pesewas / 100, email, phone: msisdn, network: provider as MomoNetwork, metadata,
                 }, { flow: 'ussd', gateway: await gateway() })
+                // Do not wait for Moolre's callback: ask it what happened while the payer approves.
+                const confirm = () => chargedOn === 'moolre' ? confirmMoolrePayment(reference, liveRecoveryDeps) : null
                 // A timeout or network error: the prompt may already be out. Leave the open order so a late payment can settle it.
                 if (result.kind === 'unknown') {
                     console.error(`[USSD] charge ${reference} outcome unknown; the open order stays`)
+                    await confirm()
                     return
                 }
                 const status = result.status
@@ -336,6 +340,8 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
                         await db.from('ussd_pending_orders').update({ status: 'expired' }).eq('payment_reference', reference).eq('status', 'pending')
                     }
                     await dropOpenOrder(reference)
+                } else {
+                    await confirm()
                 }
             } catch (e) {
                 console.error(`[USSD] charge ${reference} failed:`, e)
@@ -609,6 +615,10 @@ export function createUssdServices(db: any, sessionId: string, operator: string 
             }
             if (out.outcome === 'accepted' && ['success', 'pay_offline', 'pending'].includes(out.status)) {
                 await db.from('ussd_otp_charges').update({ used: true }).eq('reference', open.reference)
+                // The prompt is out now. A Paystack charge answers by webhook; a Moolre one we also ask about.
+                waitUntil(gatewayFor(open.reference, db)
+                    .then(on => on === 'moolre' ? confirmMoolrePayment(open.reference, liveRecoveryDeps) : null)
+                    .catch(e => console.error(`[USSD] charge ${open.reference} could not be confirmed:`, e)))
                 return 'ok'
             }
             return Number(taken) >= OTP_MAX_ATTEMPTS ? 'locked' : 'wrong'

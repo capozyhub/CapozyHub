@@ -8,6 +8,7 @@
  * missing log row or profit credit is repaired.
  */
 import { verifyAndProcessReference } from '@/lib/payment-reconciliation'
+import { findUnfinishedPayments } from '@/lib/payments/unfinished'
 
 const PREFIX = /^(SHOP|SHOPAFA|RC)-/
 const WINDOW_HOURS = 3
@@ -51,53 +52,8 @@ export async function sweepShopPayments(db: any): Promise<ShopSweepResult> {
     result.listed = refs.length
     if (!refs.length) return result
 
-    const starts = (p: string) => refs.filter(r => r.startsWith(p))
-    /** Orders with no row at all come first; open ones (repair only) fill what is left. */
-    const missing = new Set<string>()
-    const open = new Set<string>()
-    const lookup = async (table: string, column: string, wanted: string[], select: string) => {
-        const { data, error } = await db.from(table).select(select).in(column, wanted)
-        if (error) {
-            // Unknown state: do nothing for these rather than re-run every reference.
-            result.lookupErrors++
-            console.error(`[shop-payment-sweep] ${table} lookup failed:`, error.message)
-            return null
-        }
-        return (data ?? []) as any[]
-    }
-
-    const shopRefs = starts('SHOP-')
-    if (shopRefs.length) {
-        const rows = await lookup('shop_orders', 'paystack_reference', shopRefs, 'paystack_reference, status')
-        if (rows) {
-            const state = new Map<string, string>(rows.map(r => [r.paystack_reference, r.status]))
-            for (const r of shopRefs) {
-                if (!state.has(r)) missing.add(r)
-                else if (['pending', 'queued'].includes(state.get(r)!)) open.add(r)
-            }
-        }
-    }
-
-    const afaRefs = starts('SHOPAFA-')
-    if (afaRefs.length) {
-        const rows = await lookup('afa_orders', 'paystack_reference', afaRefs, 'paystack_reference')
-        if (rows) {
-            const have = new Set(rows.map(r => r.paystack_reference))
-            for (const r of afaRefs) if (!have.has(r)) missing.add(r)
-        }
-    }
-
-    const rcRefs = starts('RC-')
-    if (rcRefs.length) {
-        const rows = await lookup('results_checker_orders', 'reference_code', rcRefs, 'reference_code, payment_status')
-        if (rows) {
-            const state = new Map<string, string>(rows.map(r => [r.reference_code, r.payment_status]))
-            for (const r of rcRefs) {
-                // Only an order that never got paid is recoverable; a failed or completed one is left alone.
-                if (!state.has(r) || ['pending', 'pending_payment'].includes(state.get(r)!)) missing.add(r)
-            }
-        }
-    }
+    const { missing, open, lookupErrors } = await findUnfinishedPayments(db, refs)
+    result.lookupErrors = lookupErrors
 
     const todo = [...missing, ...open].slice(0, MAX_PER_RUN)
     result.candidates = todo.length

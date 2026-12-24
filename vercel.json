@@ -20,6 +20,9 @@
         "agent-renewal-reminder": { "schedule": "0 7 * * *", "path": "/api/cron/agent-renewal-reminder", "requestMethod": "GET" }
     },
     "functions": {
+        "app/api/cron/verify-pending-payments/route.ts": {
+            "maxDuration": 300
+        },
         "app/api/**/*.ts": {
             "maxDuration": 60
         }

@@ -4,6 +4,7 @@ import { runPendingPaymentCheck } from '@/lib/pending-payment-runner'
 import { createServerClient } from '@/lib/supabase'
 import { reconcileUssdPayments } from '@/lib/ussd/reconcile'
 import { sweepShopPayments } from '@/lib/shop-payment-sweep'
+import { sweepMoolrePayments, liveRecoveryDeps } from '@/lib/payments/moolre-recovery'
 
 export async function GET(request: NextRequest) {
   const authError = validateCronAuth(request)
@@ -21,6 +22,11 @@ export async function GET(request: NextRequest) {
       console.error('[cron/verify-pending-payments] USSD sweep failed:', e)
       return null
     })
+    // Shop sales paid through Moolre: ask Moolre about any still unfinished.
+    const moolre = await sweepMoolrePayments(createServerClient(), liveRecoveryDeps).catch((e) => {
+      console.error('[cron/verify-pending-payments] Moolre sweep failed:', e)
+      return null
+    })
     // Storefront payments (SHOP-, SHOPAFA-, RC-) have no wallet_payments row either: recover any
     // that Paystack confirmed but we never finished.
     const shop = await sweepShopPayments(createServerClient()).catch((e) => {
@@ -31,7 +37,7 @@ export async function GET(request: NextRequest) {
     // instead of seeing a perpetual green run with verified:0.
     const failed = result.hadSystemicError || !!shop?.unreachable
     return NextResponse.json(
-      { success: !failed, ...result, ussd, shop },
+      { success: !failed, ...result, ussd, moolre, shop },
       { status: failed ? 500 : 200 },
     )
   } catch (error) {

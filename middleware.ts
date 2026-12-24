@@ -799,7 +799,7 @@ export async function middleware(request: NextRequest) {
         } else if (pathname === '/api/webhooks/paystack-transfer-approval') {
             limiter = rateLimiters.webhook
             identifier = ip
-        } else if (pathname === '/api/webhooks/moolre') {
+        } else if (pathname === '/api/webhooks/moolre' || pathname === '/api/callback/moolre') {
             limiter = rateLimiters.moolreWebhook
             identifier = ip
         } else if (pathname === '/api/airtime/create') {

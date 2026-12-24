@@ -16,9 +16,10 @@ export async function POST(request: NextRequest) {
     }
     const rawBody = await request.text()
     const db = createServerClient() as any
+    const signature = request.headers.get('x-moolre-signature')
     const out = await handleMoolreWebhook({
         rawBody,
-        signature: request.headers.get('x-moolre-signature'),
+        signature,
         eventId: request.headers.get('x-moolre-event-id'),
         deps: {
             secret,
@@ -39,5 +40,9 @@ export async function POST(request: NextRequest) {
             },
         },
     })
+    // Say why a callback was refused, without recording what was in it.
+    if (out.status === 400) {
+        console.warn(`[MoolreWebhook] refused: ${out.body.error} (signature header ${signature ? 'present' : 'missing'})`)
+    }
     return NextResponse.json(out.body, { status: out.status })
 }
