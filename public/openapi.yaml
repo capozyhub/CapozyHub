@@ -450,7 +450,7 @@ paths:
                 typeId: { type: string, format: uuid, description: "From GET /resultschecker/types" }
                 quantity: { type: integer, minimum: 1 }
                 reference: { type: string }
-                recipientPhone: { type: string, description: "Optional courtesy SMS delivery — no fallback if omitted" }
+                recipientPhone: { type: string, description: "Optional. Recorded on the order; no SMS is sent for API orders" }
                 recipientEmail: { type: string, format: email, description: "Optional courtesy email delivery — no fallback if omitted" }
       responses:
         "200":

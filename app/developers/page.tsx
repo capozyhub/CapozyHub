@@ -586,8 +586,8 @@ const RC_PURCHASE_SAMPLES: Record<LangTab, string> = {
   body: JSON.stringify({
     typeId: 'uuid-of-a-type-from-GET-types',
     quantity: 1, reference: 'rc_001',
-    // recipientPhone / recipientEmail are optional — omit both to receive
-    // the vouchers in this response only and deliver them yourself.
+    // recipientEmail is optional. Omit it to receive the vouchers in this
+    // response only and deliver them yourself. No SMS is sent for API orders.
   }),
 });
 console.log(await res.json());`,
@@ -1120,9 +1120,8 @@ export default function DevelopersPage() {
                             </p>
                             <div className="neu-inset rounded-xl p-4 text-xs text-foreground leading-relaxed">
                                 <strong>Vouchers are returned directly in the purchase response</strong> — there is no separate
-                                &quot;retrieve voucher&quot; call. <IC>recipientPhone</IC> / <IC>recipientEmail</IC> are optional
-                                and have no fallback to your own account: omit both and Capozy Hub sends nothing — you own
-                                delivering the voucher to your customer.
+                                &quot;retrieve voucher&quot; call. <IC>recipientEmail</IC> is optional and has no fallback to
+                                your own account. No SMS is sent for API orders, so you own delivering the voucher to your customer.
                             </div>
                             <div className="space-y-6">
                                 <EndpointSection
@@ -1138,7 +1137,7 @@ export default function DevelopersPage() {
                                     requestBody={`{\n  "typeId": "uuid-of-a-type-from-GET-types",\n  "quantity": 1,\n  "reference": "rc_001",\n  "recipientPhone": "0551617309",\n  "recipientEmail": "customer@example.com"\n}`}
                                     responseBody={`{\n  "success": true,\n  "data": {\n    "order": { "id": "uuid-...", "reference": "rc_001", "status": "completed", "type_name": "WAEC BECE", "quantity": 1, "unit_price": 18, "total_paid": 18 },\n    "vouchers": [ { "id": "uuid-...", "pin": "1234-5678-9012", "serial_number": "SN-000123" } ],\n    "new_balance": 82\n  }\n}`}
                                     notes={[
-                                        'recipientPhone / recipientEmail are OPTIONAL. Pass either (or both) to also have Capozy Hub deliver the voucher by SMS/email as a courtesy — the vouchers array in this response is always the authoritative copy either way.',
+                                        'recipientEmail is OPTIONAL: pass it to also have Capozy Hub email the voucher. recipientPhone is recorded on the order but no SMS is sent for API orders. The vouchers array in this response is always the authoritative copy.',
                                         'reference is your idempotency key — a reused reference against a different order returns 409, wallet untouched.',
                                         'Rate limit: 10/min.',
                                     ]}

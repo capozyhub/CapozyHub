@@ -13,10 +13,9 @@ import { loadBuyer } from '@/lib/data-orders/guards'
 
 // ============================================================================
 // POST /api/resultschecker/purchase
-// Vouchers are ALWAYS returned in the response body — recipientPhone/Email
-// are optional with NO fallback to the caller's own account details (unlike
-// the dashboard route). Omit them and Capozy Hub sends nothing; the developer owns
-// delivery. Out-of-stock is rejected upfront via a pre-check, before any
+// Vouchers are ALWAYS returned in the response body. recipientEmail is optional
+// (courtesy email, NO fallback to the caller's own account). API orders never send
+// SMS: recipientPhone is only recorded. The developer owns delivery. Out-of-stock is rejected upfront via a pre-check, before any
 // wallet debit. See
 // docs/superpowers/specs/2026-08-24-api-v2-new-products-design.md §3.
 //
@@ -216,10 +215,11 @@ export async function POST(request: NextRequest) {
         // already debited, so a lambda freeze here would silently strand the customer's PINs.
         // (They remain recoverable via GET /resultschecker/orders/:reference and the resend
         // paths, but the developer would never learn delivery was skipped.)
-        if (customerPhone || customerEmail) {
+        // API orders never send SMS (owner rule): recipientPhone is only recorded on the order.
+        if (customerEmail) {
             const { deliverVouchers } = await import('@/lib/results-checker-notification-service')
             waitUntil(
-                deliverVouchers({ ...order, customer_phone: customerPhone, customer_email: customerEmail, customer_name: null, user_id: userId }, vouchers)
+                deliverVouchers({ ...order, customer_phone: null, customer_email: customerEmail, customer_name: null, user_id: userId }, vouchers)
                     .catch((err: any) => console.error('[API RC Purchase] Delivery error:', err))
             )
         }
