@@ -387,7 +387,7 @@ export default function ShopStorefront({
     const rcRetrieveHref = `${baseLinkPath}/${shop.shop_slug}/results-checker/retrieve`
 
     // Derived flags for Airtime
-    const isGlobalAirtimeEnabled = adminSettings['storefront_airtime_enabled'] === 'true'
+    const isGlobalAirtimeEnabled = adminSettings['storefront_airtime_enabled'] !== 'false'
     
     const airtimeNetworks = [
         { id: 'MTN', fee: shop.airtime_fee_mtn || 0, enabled: adminSettings['airtime_enabled_mtn'] !== 'false' },

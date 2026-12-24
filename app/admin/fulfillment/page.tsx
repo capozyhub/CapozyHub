@@ -76,14 +76,16 @@ interface FulfillmentSettings {
 const NETWORKS = ['MTN', 'Telecel', 'AT-iShare', 'AT-BigTime']
 const PAGE_SIZE = 10
 
-// Order channel (origin) — a clean 3-way partition for the Channel filter buttons.
+// Order channel (origin) for the Channel filter buttons. A shop sale made over USSD counts as Shop.
 // Actual filtering now happens server-side in /api/admin/fulfillment (see the `channel`
 // query param); this type + list only drive the filter UI and state below.
-type OrderChannel = 'web' | 'shop'
+type OrderChannel = 'web' | 'shop' | 'ussd' | 'api'
 const CHANNELS: Array<{ key: 'all' | OrderChannel; label: string }> = [
     { key: 'all', label: 'All' },
     { key: 'web', label: 'Web' },
     { key: 'shop', label: 'Shop' },
+    { key: 'ussd', label: 'USSD' },
+    { key: 'api', label: 'API' },
 ]
 
 export default function FulfillmentPage() {

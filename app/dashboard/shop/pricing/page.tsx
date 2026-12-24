@@ -215,12 +215,17 @@ export default function ShopPricingPage() {
             const [pkgRes, priceRes, adminRes, examRes, markupRes] = await Promise.all([
                 // Tier prices and supplier cost are server-only; this returns just the member's own price.
                 fetch('/api/dashboard/packages', { cache: 'no-store' })
-                    .then(res => (res.ok ? res.json() : { packages: [] }))
-                    .then(j => ({ data: (j?.packages ?? []).map((p: any) => ({ ...p, is_available: true })) }))
-                    .catch(() => ({ data: [] })),
-                // Explicit column list (not '*'): sub_price SELECT is revoked from the
-                // authenticated role (migration 20260706g), so '*' would 500 here.
-                ((supabase as any).from('shop_pricing').select('id, shop_id, package_id, selling_price, profit_margin, last_auto_updated_at').eq('shop_id', shopData.id)),
+                    .then(res => {
+                        if (!res.ok) throw new Error('Could not load packages')
+                        return res.json()
+                    })
+                    .then(j => ({ data: (j?.packages ?? []).map((p: any) => ({ ...p, is_available: true })) })),
+                // Members cannot read shop_pricing directly. A failed load must stop the page:
+                // saving from blank boxes would remove the prices that were not shown.
+                fetch('/api/shop/pricing/saved', { cache: 'no-store' }).then(res => {
+                    if (!res.ok) throw new Error('Could not load your prices')
+                    return res.json()
+                }),
                 fetch('/api/shop/pricing').then(res => res.json()),
                 (supabase.from('results_checker_types').select('*').eq('is_active', true).order('display_order') as any),
                 ((supabase as any).from('shop_rc_markups').select('exam_type_id, markup').eq('shop_id', shopData.id)),
@@ -234,6 +239,7 @@ export default function ShopPricingPage() {
                 adminFlags[key] = parseFloat(value as string) || 0
             }
             setAdminAirtimeFees(adminFlags)
+            setAfaSwitchedOn(String(adminRes?.storefront_afa_enabled) === 'true')
 
             // AFA cost for this owner's role, resolved via the shared tiering helper —
             // never re-implement the customer/agent/dealer fallback logic here.
@@ -368,6 +374,8 @@ export default function ShopPricingPage() {
     // real cost floor. Inert for every other role (afaCost keeps its
     // resolveAfaPrice(role)-derived value from fetchData above).
     const [afaConfigured, setAfaConfigured] = useState(true)
+    // The admin's storefront switch for AFA: a saved price shows nowhere while it is off.
+    const [afaSwitchedOn, setAfaSwitchedOn] = useState(true)
 
     useEffect(() => {
         if (!isSubAgentOwner) return
@@ -576,7 +584,9 @@ export default function ShopPricingPage() {
                 await postPricing({ afaSellingPrice })
                 toast.success(afaSellingPrice === ''
                     ? 'AFA registration turned off for your shop.'
-                    : 'AFA settings saved — now live on your storefront!')
+                    : afaSwitchedOn
+                        ? 'AFA price saved. It is live on your storefront.'
+                        : 'AFA price saved. AFA is switched off for all shops right now, so it will not show yet.')
             }
         } catch (err: any) {
             toast.error(err.message || 'Failed to save')
@@ -606,7 +616,8 @@ export default function ShopPricingPage() {
         setSaving(true)
         try {
             await postPricing({
-                items: rows,
+                // Left out when no price is typed: an empty list is refused.
+                items: rows.length > 0 ? rows : undefined,
                 airtimeFees,
                 rcMarkups: buildRcMarkupRows(),
                 mashupFee: mashupFee || undefined,
@@ -1398,7 +1409,7 @@ export default function ShopPricingPage() {
                             <section aria-label="AFA registration price" className={cn(panel, 'max-w-xl space-y-5')}>
                                 <h2 className="font-display text-lg font-semibold">AFA registration</h2>
                                 <Tip>
-                                    Type the full price you want to charge. Your profit is whatever is left after your cost. Saving a price turns AFA on for your storefront, and clearing the box turns it off.
+                                    Type the full price you want to charge. Your profit is whatever is left after your cost. Saving a price turns AFA on for your storefront, and clearing the box turns it off.{!afaSwitchedOn && ' AFA is switched off for all shops right now, so it will not show until support turns it on.'}
                                     {afaMaxProfit > 0 && <> You can earn up to <strong className="text-foreground">GHS {afaMaxProfit.toFixed(2)}</strong> per registration.</>}
                                 </Tip>
 

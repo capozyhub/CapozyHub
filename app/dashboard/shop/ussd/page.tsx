@@ -1,7 +1,8 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import Link from 'next/link'
+import { ArrowLeft, Loader2 } from 'lucide-react'
 import { ClayButton, Notice, TextField } from '@/components/auth/fields'
 import { FOCUS } from '@/components/auth/auth-shell'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -63,6 +64,9 @@ export default function ShopUssdPage() {
     return (
         <div className="space-y-5">
             <header>
+                <Link href="/dashboard/shop" className={cn('mb-2 inline-flex items-center gap-1.5 rounded text-xs font-semibold text-muted-foreground hover:text-foreground', FOCUS)}>
+                    <ArrowLeft className="h-3.5 w-3.5" /> My shop
+                </Link>
                 <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">Sell over USSD</h1>
                 <p className="mt-1 text-sm text-muted-foreground">Customers dial {BRAND.ussdCode} and enter your shop code. No internet needed.</p>
             </header>

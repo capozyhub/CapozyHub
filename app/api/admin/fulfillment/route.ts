@@ -93,14 +93,20 @@ export async function GET(request: NextRequest) {
                 query = query.in('source', ['ussd', 'ussd_shop'])
             } else if (channel === 'shop') {
                 query = query.or('shop_order_id.not.is.null,source.eq.shop')
+            } else if (channel === 'api') {
+                query = query.eq('source', 'api')
             } else if (channel === 'web') {
                 query = query
-                    .not('source', 'in', '("ussd","ussd_shop","shop")')
+                    .not('source', 'in', '("ussd","ussd_shop","shop","api")')
                     .is('shop_order_id', null)
             }
 
             if (startDate) {
-                query = query.gte('created_at', startDate)
+                // In a range that runs up to now, unfinished orders stay on screen however old they are.
+                const upToNow = !endDate || Date.parse(endDate) >= Date.now()
+                query = upToNow && !Number.isNaN(Date.parse(startDate))
+                    ? query.or(`created_at.gte.${new Date(startDate).toISOString()},status.in.(pending,processing,queued)`)
+                    : query.gte('created_at', startDate)
             }
             if (endDate) {
                 query = query.lte('created_at', endDate)

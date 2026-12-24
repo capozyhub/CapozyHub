@@ -1,4 +1,4 @@
-﻿import { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { createRouteClient } from '@/lib/supabase-server'
 import { cookies } from 'next/headers'
 import { createServerClient } from '@/lib/supabase'
@@ -7,6 +7,7 @@ import { resolveSubAgentContext } from '@/lib/sub-agent-account'
 import { resolveSubAgentDataCost } from '@/lib/sub-agent-data-pricing'
 import { AFA_PRICE_KEYS, resolveAfaPrice } from '@/lib/afa-pricing'
 import { resolveSubAgentAfaCost } from '@/lib/sub-agent-afa-pricing'
+import { replaceShopPrices } from '@/lib/shop-price-save'
 
 export async function GET() {
     try {
@@ -26,6 +27,7 @@ export async function GET() {
                 'airtime_fee_mtn_customer', 'airtime_fee_mtn_agent',
                 'airtime_fee_telecel_customer', 'airtime_fee_telecel_agent',
                 'airtime_fee_at_customer', 'airtime_fee_at_agent',
+                'storefront_afa_enabled',
                 ...AFA_PRICE_KEYS,
             ])
 
@@ -112,6 +114,14 @@ export async function POST(req: Request) {
         const { data: adminSettingsData } = await adminDb.from('admin_settings').select('key, value')
         const adminSettings: Record<string, string> = {}
         for (const row of (adminSettingsData as any) || []) adminSettings[row.key] = String(row.value)
+
+        // A submitted list must hold a price. Checked before anything is written.
+        if (items !== undefined && (!Array.isArray(items) || items.length === 0)) {
+            return NextResponse.json(
+                { error: 'At least one item must have a valid price before your shop can go live.' },
+                { status: 400 }
+            )
+        }
 
         // Strict Backend Validation for Data Packages
         if (items && Array.isArray(items)) {
@@ -241,11 +251,15 @@ export async function POST(req: Request) {
 
             // Preserve existing wholesale sub_price across the delete+re-insert below —
             // without this, every retail re-save silently wiped the Lead's sub pricing.
-            const { data: existingSubRows } = await adminDb
+            const { data: existingSubRows, error: subReadError } = await adminDb
                 .from('shop_pricing')
                 .select('package_id, sub_price')
                 .eq('shop_id', verifiedShopId)
                 .not('sub_price', 'is', null)
+            // Saving without them would wipe the wholesale prices.
+            if (subReadError) {
+                return NextResponse.json({ error: 'Failed to read current pricing' }, { status: 500 })
+            }
             for (const r of (existingSubRows as any[]) || []) {
                 // Preserve an existing wholesale price UNLESS the Lead explicitly cleared it this save.
                 if (wholesaleByPackage[r.package_id] === undefined
@@ -255,38 +269,21 @@ export async function POST(req: Request) {
                 }
             }
 
-            // Use service-role client for write operations — ownership is already verified above
-            const { error: deleteError } = await adminDb
-                .from('shop_pricing')
-                .delete()
-                .eq('shop_id', verifiedShopId)
-
-            if (deleteError) {
-                console.error('[PricingRoute] Delete error:', deleteError)
-                return NextResponse.json({ error: 'Failed to clear previous pricing data' }, { status: 500 })
-            }
-
             // Insert only known-safe fields — no client extras reach the DB
-            if (items.length > 0) {
-                const safeRows = items
-                    .filter((item: any) => !skipZeroMarkup.has(item.package_id))
-                    .map((item: any) => ({
-                        shop_id:       item.shop_id,
-                        package_id:    item.package_id,
-                        selling_price: item.selling_price,
-                        profit_margin: item.profit_margin,
-                        sub_price:     subCtx.isSub ? null : (wholesaleByPackage[item.package_id] ?? null),
-                    }))
-                if (safeRows.length > 0) {
-                    const { error: insertError } = await (adminDb as any)
-                        .from('shop_pricing')
-                        .insert(safeRows)
-
-                    if (insertError) {
-                        console.error('[PricingRoute] Insert error:', insertError)
-                        return NextResponse.json({ error: 'Failed to insert pricing data' }, { status: 500 })
-                    }
-                }
+            const safeRows = items
+                .filter((item: any) => !skipZeroMarkup.has(item.package_id))
+                .map((item: any) => ({
+                    shop_id:       item.shop_id,
+                    package_id:    item.package_id,
+                    selling_price: item.selling_price,
+                    profit_margin: item.profit_margin,
+                    sub_price:     subCtx.isSub ? null : (wholesaleByPackage[item.package_id] ?? null),
+                }))
+            // Service-role client: ownership is already verified above.
+            const saved = await replaceShopPrices(adminDb, verifiedShopId, safeRows)
+            if (!saved.ok) {
+                console.error('[PricingRoute] Save error:', saved.error)
+                return NextResponse.json({ error: 'Failed to save pricing data' }, { status: 500 })
             }
         }
 
@@ -432,19 +429,6 @@ export async function POST(req: Request) {
                     ? parseFloat((resolvedAfaCost + maxProfit).toFixed(2))
                     : selling
                 airtimeUpdates.afa_selling_price = clampedSelling
-            }
-        }
-
-        // Only enforce go-live guard when items are submitted
-        if (items !== undefined) {
-            const hasValidPrice = Array.isArray(items) && items.some(
-                (item: any) => typeof item.selling_price === 'number' && item.selling_price > 0
-            )
-            if (!hasValidPrice) {
-                return NextResponse.json(
-                    { error: 'At least one item must have a valid price before your shop can go live.' },
-                    { status: 400 }
-                )
             }
         }
 

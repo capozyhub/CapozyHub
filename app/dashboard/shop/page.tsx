@@ -10,7 +10,7 @@ import {
     Store, TrendingUp, ShoppingCart, ArrowRight,
     Settings, Share2, Tag, Banknote, Clock, CheckCircle2, XCircle,
     AlertCircle, ExternalLink, Copy, Check, RefreshCcw, Crown,
-    MessageCircle, Loader2, Gem, Users, FileText, Inbox
+    MessageCircle, Loader2, Gem, Users, FileText, Inbox, Smartphone
 } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { Switch } from '@/components/ui/switch'
@@ -62,6 +62,7 @@ interface RecentOrder {
     status: string
     created_at: string
     is_rc?: boolean
+    is_afa?: boolean
     source?: string  // 'ussd' | 'ussd_shop' = sold via USSD
 }
 
@@ -181,10 +182,16 @@ export default function ShopDashboardPage() {
             if (fromIso) q = q.gte('created_at', fromIso)
             return q.order('created_at', { ascending: false }).order('id', { ascending: false })
         }
-        const [walletSettled, ordersSettled, rcOrdersSettled] = await Promise.allSettled([
+        const buildAfa = () => {
+            let q = (supabase as any).from('afa_orders').select('id, phone, selling_price, profit, status, created_at, source').eq('shop_id', shopData.id)
+            if (fromIso) q = q.gte('created_at', fromIso)
+            return q.order('created_at', { ascending: false }).order('id', { ascending: false })
+        }
+        const [walletSettled, ordersSettled, rcOrdersSettled, afaOrdersSettled] = await Promise.allSettled([
             (supabase as any).from('shop_wallets').select('*').eq('owner_id', dbUser!.id).maybeSingle(),
             fetchAllRows(buildOrders),
             fetchAllRows(buildRc),
+            fetchAllRows(buildAfa),
         ])
 
         // A slower, older request resolving after a newer one must never overwrite it.
@@ -196,9 +203,10 @@ export default function ShopDashboardPage() {
 
         const ordersRes = ordersSettled.status === 'fulfilled' ? ordersSettled.value : null
         const rcRes = rcOrdersSettled.status === 'fulfilled' ? rcOrdersSettled.value : null
+        const afaRes = afaOrdersSettled.status === 'fulfilled' ? afaOrdersSettled.value : null
         setDataNote(
-            !ordersRes || !rcRes || ordersRes.failed || rcRes.failed ? 'partial-error'
-            : ordersRes.truncated || rcRes.truncated ? 'capped' : null,
+            !ordersRes || !rcRes || !afaRes || ordersRes.failed || rcRes.failed || afaRes.failed ? 'partial-error'
+            : ordersRes.truncated || rcRes.truncated || afaRes.truncated ? 'capped' : null,
         )
         const rawDataOrders = ordersRes?.rows ?? []
         const rawRcOrders = rcRes?.rows ?? []
@@ -219,7 +227,18 @@ export default function ShopDashboardPage() {
             source: o.source
         }))
 
-        const fetched = [...dataOrders, ...mappedRcOrders].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        const mappedAfaOrders = (afaRes?.rows ?? []).map((o: any) => ({
+            id: o.id,
+            guest_phone: o.phone,
+            selling_price: Number(o.selling_price) || 0,
+            profit: Number(o.profit) || 0,
+            status: o.status,
+            created_at: o.created_at,
+            is_afa: true,
+            source: o.source,
+        }))
+
+        const fetched = [...dataOrders, ...mappedRcOrders, ...mappedAfaOrders].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
         const allOrders = windowStart === null ? fetched : fetched.filter((o: any) => new Date(o.created_at).getTime() >= windowStart!)
         setPreviousOrders(windowStart === null ? [] : fetched.filter((o: any) => new Date(o.created_at).getTime() < windowStart!))
         setRecentOrders(allOrders)
@@ -370,6 +389,7 @@ export default function ShopDashboardPage() {
         { href: '/dashboard/shop/orders', label: 'Orders', hint: 'Track & retry', icon: ShoppingCart },
         { href: '/dashboard/shop/pricing', label: 'Pricing', hint: 'Set your margin', icon: Tag },
         { href: '/dashboard/shop/withdraw', label: 'Withdraw', hint: 'Cash out profit', icon: Banknote },
+        { href: '/dashboard/shop/ussd', label: 'USSD', hint: 'Sell without internet', icon: Smartphone },
         { href: '/dashboard/shop/customers', label: 'Customers', hint: 'Who buys from you', icon: Users },
         { href: '/dashboard/shop/profit-logs', label: 'Profit logs', hint: 'Full ledger', icon: FileText },
         { href: '/dashboard/shop/setup', label: 'Settings', hint: 'Shop & branding', icon: Settings },
@@ -633,11 +653,11 @@ export default function ShopDashboardPage() {
                                             <li key={order.id} className="flex items-center justify-between gap-3 py-3">
                                                 <div className="flex min-w-0 items-center gap-3">
                                                     <span className={cn('flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold', order.is_rc ? 'bg-brand-500/15 text-brand-700 dark:text-brand-500' : 'neu-inset text-brand-700 dark:text-brand-500')}>
-                                                        {order.is_rc ? 'RC' : order.network?.charAt(0) || 'D'}
+                                                        {order.is_rc ? 'RC' : order.is_afa ? 'A' : order.network?.charAt(0) || 'D'}
                                                     </span>
                                                     <div className="min-w-0">
                                                         <p className="truncate text-sm font-semibold text-foreground">
-                                                            {order.is_rc ? `${order.quantity}x ${order.type_name}` : `${order.network} ${order.package_size}`}
+                                                            {order.is_rc ? `${order.quantity}x ${order.type_name}` : order.is_afa ? 'AFA registration' : `${order.network} ${order.package_size}`}
                                                         </p>
                                                         <p className="truncate text-xs text-muted-foreground">{order.guest_phone}</p>
                                                     </div>
